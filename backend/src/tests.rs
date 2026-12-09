@@ -1,0 +1,1118 @@
+//! Acceptance tests: permission-driven navigation for four groups, revocation,
+//! tenant isolation, portal separation and the password-link flows.
+//! Run with: cargo test
+
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode, header},
+};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use crate::{
+    AppState, app_router, console_router, db, seed,
+    state::Config,
+};
+
+const PW: &str = seed::DEMO_PASSWORD;
+
+async fn setup() -> (Router, Router, AppState) {
+    let dir = std::env::temp_dir().join(format!("coreops-test-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pool = db::connect(&dir.join("t.db")).await.unwrap();
+    let st = AppState {
+        db: pool,
+        cfg: Config {
+            app_url: "http://localhost:8080".into(),
+            console_url: "http://localhost:8090".into(),
+            data_dir: dir.clone(),
+            web_dir: dir.clone(),
+            smtp: None,
+            secure_cookies: false,
+            google_maps_key: None,
+            ocr: None,
+        },
+    };
+    seed::demo(&st).await.unwrap();
+    seed::bootstrap(&st, "superadmin@coreops.local").await.unwrap();
+    (app_router(st.clone()), console_router(st.clone()), st)
+}
+
+struct Client {
+    app: Router,
+    cookie: Option<String>,
+}
+
+impl Client {
+    fn new(app: &Router) -> Self {
+        Client { app: app.clone(), cookie: None }
+    }
+    async fn req(&mut self, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+        let mut b = Request::builder().method(method).uri(path);
+        if let Some(c) = &self.cookie {
+            b = b.header(header::COOKIE, c);
+        }
+        let req = match body {
+            Some(v) => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(v.to_string())).unwrap(),
+            None => b.body(Body::empty()).unwrap(),
+        };
+        let res = self.app.clone().oneshot(req).await.unwrap();
+        if let Some(sc) = res.headers().get(header::SET_COOKIE) {
+            let s = sc.to_str().unwrap();
+            let kv = s.split(';').next().unwrap().to_string();
+            if !kv.ends_with('=') {
+                self.cookie = Some(kv);
+            }
+        }
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let v = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, v)
+    }
+    /// A change with an Idempotency-Key header (how the offline app sends its outbox).
+    async fn req_key(&mut self, method: &str, path: &str, body: Value, key: &str) -> (StatusCode, Value) {
+        let mut b = Request::builder().method(method).uri(path).header("idempotency-key", key).header(header::CONTENT_TYPE, "application/json");
+        if let Some(c) = &self.cookie { b = b.header(header::COOKIE, c); }
+        let res = self.app.clone().oneshot(b.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+        let status = res.status();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+    async fn login(app: &Router, email: &str, pw: &str) -> (Self, StatusCode) {
+        let mut c = Client::new(app);
+        let (s, _) = c.req("POST", "/api/auth/login", Some(json!({"email": email, "password": pw}))).await;
+        (c, s)
+    }
+}
+
+fn has(me: &Value, feature: &str) -> bool {
+    me["permissions"].get(feature).is_some()
+}
+
+fn nav_paths(me: &Value) -> Vec<String> {
+    let mut out = vec![];
+    for p in me["nav"].as_array().unwrap() {
+        for i in p["items"].as_array().unwrap() {
+            out.push(i["path"].as_str().unwrap().to_string());
+        }
+    }
+    out
+}
+
+async fn last_link(st: &AppState, to: &str) -> String {
+    let link: String = sqlx::query_scalar("SELECT link FROM outbox_emails WHERE to_addr = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
+        .bind(to).fetch_one(&st.db).await.unwrap();
+    link.split("token=").nth(1).unwrap().to_string()
+}
+
+#[tokio::test]
+async fn four_groups_see_only_their_features() {
+    let (app, _, _) = setup().await;
+
+    // General Employees
+    let (mut c, s) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, me) = c.req("GET", "/api/me", None).await;
+    assert!(has(&me, "emp.expenses"));
+    assert!(!has(&me, "fin.dashboard") && !has(&me, "ops.fleet") && !has(&me, "ops.compliance") && !has(&me, "adm.users"));
+    assert_eq!(me["portals"], json!(["employee"]));
+    assert!(!nav_paths(&me).iter().any(|p| p.starts_with("/f/") || p.starts_with("/a/") || p.starts_with("/g/")));
+    assert_eq!(c.req("GET", "/api/finance/dashboard", None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(c.req("GET", "/api/fleet/vehicles", None).await.0, StatusCode::FORBIDDEN);
+
+    // Finance Team
+    let (mut c, _) = Client::login(&app, "finance@demo.co.zw", PW).await;
+    let (_, me) = c.req("GET", "/api/me", None).await;
+    assert!(has(&me, "fin.dashboard") && has(&me, "fin.payments"));
+    assert!(!has(&me, "ops.fleet") && !has(&me, "adm.users"));
+    assert!(nav_paths(&me).contains(&"/f/dashboard".to_string()));
+    assert_eq!(c.req("GET", "/api/finance/dashboard", None).await.0, StatusCode::OK);
+
+    // Fleet Managers
+    let (mut c, _) = Client::login(&app, "fleet@demo.co.zw", PW).await;
+    let (_, me) = c.req("GET", "/api/me", None).await;
+    assert!(has(&me, "ops.fleet"));
+    assert!(!has(&me, "fin.dashboard") && !has(&me, "ops.compliance"));
+    assert!(nav_paths(&me).contains(&"/e/fleet".to_string()));
+
+    // Compliance Officers
+    let (mut c, _) = Client::login(&app, "compliance@demo.co.zw", PW).await;
+    let (_, me) = c.req("GET", "/api/me", None).await;
+    assert!(has(&me, "ops.compliance"));
+    assert!(!has(&me, "ops.fleet") && !has(&me, "fin.dashboard"));
+    assert_eq!(c.req("GET", "/api/compliance/locations", None).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn removing_a_feature_from_a_group_revokes_menu_and_api() {
+    let (app, _, _) = setup().await;
+    let (mut fleet, _) = Client::login(&app, "fleet@demo.co.zw", PW).await;
+    assert_eq!(fleet.req("GET", "/api/fleet/vehicles", None).await.0, StatusCode::OK);
+    let (_, me) = fleet.req("GET", "/api/me", None).await;
+    let v1 = me["perm_version"].as_i64().unwrap();
+
+    let (mut admin, _) = Client::login(&app, "admin@demo.co.zw", PW).await;
+    let (_, groups) = admin.req("GET", "/api/admin/groups", None).await;
+    let gid = groups["items"].as_array().unwrap().iter().find(|g| g["name"] == "Fleet Managers").unwrap()["id"].as_str().unwrap().to_string();
+    let (s, _) = admin.req("PUT", &format!("/api/admin/groups/{gid}"), Some(json!({"name": "Fleet Managers", "permissions": [], "portals": ["employee"]}))).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Same session, no sign-out: menu and API both lose the feature.
+    let (_, me) = fleet.req("GET", "/api/me", None).await;
+    assert!(me["perm_version"].as_i64().unwrap() > v1);
+    assert!(!has(&me, "ops.fleet"));
+    assert!(!nav_paths(&me).contains(&"/e/fleet".to_string()));
+    assert_eq!(fleet.req("GET", "/api/fleet/vehicles", None).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn per_person_deny_wins_over_group() {
+    let (app, _, st) = setup().await;
+    let chipo: String = sqlx::query_scalar("SELECT id FROM users WHERE email = 'chipo@demo.co.zw'").fetch_one(&st.db).await.unwrap();
+    let (mut admin, _) = Client::login(&app, "admin@demo.co.zw", PW).await;
+    let (s, _) = admin.req("PUT", &format!("/api/admin/users/{chipo}/overrides"), Some(json!({"overrides": [{"feature": "emp.petty_cash", "action": "view", "effect": "deny"}]}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (mut chipo_c, _) = Client::login(&app, "chipo@demo.co.zw", PW).await;
+    assert_eq!(chipo_c.req("GET", "/api/requests?kind=petty_cash", None).await.0, StatusCode::FORBIDDEN);
+    // Tariro is in the same group and keeps it.
+    let (mut tariro, _) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    assert_eq!(tariro.req("GET", "/api/requests?kind=petty_cash", None).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn admin_and_platform_sites_are_hidden() {
+    let (app, console, _) = setup().await;
+    let (mut emp, _) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    // Company Admin API does not exist for non-admins.
+    assert_eq!(emp.req("GET", "/api/admin/users", None).await.0, StatusCode::NOT_FOUND);
+    // Finance users cannot reach it either.
+    let (mut fin, _) = Client::login(&app, "finance@demo.co.zw", PW).await;
+    assert_eq!(fin.req("GET", "/api/admin/summary", None).await.0, StatusCode::NOT_FOUND);
+    // Platform API is not served on the company app at all, even for a Company Admin.
+    let (mut adm, _) = Client::login(&app, "admin@demo.co.zw", PW).await;
+    assert_eq!(adm.req("GET", "/api/console/company", None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(adm.req("POST", "/api/console/auth/login", Some(json!({"email": "x@y.z", "password": "x"}))).await.0, StatusCode::NOT_FOUND);
+    // A company session cookie means nothing to the console.
+    let mut c = Client::new(&console);
+    c.cookie = adm.cookie.clone();
+    assert_eq!(c.req("GET", "/api/console/company", None).await.0, StatusCode::UNAUTHORIZED);
+    // A group can never grant Company Admin features or the admin portal.
+    let (_, groups) = adm.req("GET", "/api/admin/groups", None).await;
+    let gid = groups["items"][0]["id"].as_str().unwrap().to_string();
+    let (s, _) = adm.req("PUT", &format!("/api/admin/groups/{gid}"), Some(json!({"name": "X", "permissions": [{"feature": "adm.users", "action": "view"}]}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = adm.req("PUT", &format!("/api/admin/groups/{gid}"), Some(json!({"name": "X", "portals": ["admin"]}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn invite_email_link_sets_password_once() {
+    let (app, _, st) = setup().await;
+    let (mut admin, _) = Client::login(&app, "admin@demo.co.zw", PW).await;
+    // Must be a company email.
+    let (s, _) = admin.req("POST", "/api/admin/users", Some(json!({"name": "Outsider", "email": "someone@gmail.com"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = admin.req("POST", "/api/admin/users", Some(json!({"name": "New Person", "email": "New.Person@demo.co.zw", "group_ids": []}))).await;
+    assert_eq!(s, StatusCode::OK);
+    // No password yet: cannot sign in.
+    let (_, s) = Client::login(&app, "new.person@demo.co.zw", "Whatever123").await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let token = last_link(&st, "new.person@demo.co.zw").await;
+    let mut anon = Client::new(&app);
+    let (_, chk) = anon.req("GET", &format!("/api/auth/check-token?token={token}"), None).await;
+    assert_eq!(chk["valid"], json!(true));
+    // Weak password rejected.
+    assert_eq!(anon.req("POST", "/api/auth/set-password", Some(json!({"token": token, "password": "short"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(anon.req("POST", "/api/auth/set-password", Some(json!({"token": token, "password": "MyNewPassw0rd"}))).await.0, StatusCode::OK);
+    // Link is single-use.
+    assert_eq!(anon.req("POST", "/api/auth/set-password", Some(json!({"token": token, "password": "Another1Passw0rd"}))).await.0, StatusCode::BAD_REQUEST);
+    let (_, s) = Client::login(&app, "new.person@demo.co.zw", "MyNewPassw0rd").await;
+    assert_eq!(s, StatusCode::OK);
+    // Forgot password: generic answer for unknown emails, link for known ones.
+    let (s, r) = anon.req("POST", "/api/auth/request-link", Some(json!({"email": "nobody@demo.co.zw"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(r["message"].as_str().unwrap().contains("If this email"));
+    anon.req("POST", "/api/auth/request-link", Some(json!({"email": "new.person@demo.co.zw"}))).await;
+    let t2 = last_link(&st, "new.person@demo.co.zw").await;
+    assert_ne!(t2, token);
+}
+
+#[tokio::test]
+async fn admin_temporary_password_forces_change() {
+    let (app, _, st) = setup().await;
+    let uid: String = sqlx::query_scalar("SELECT id FROM users WHERE email = 'chipo@demo.co.zw'").fetch_one(&st.db).await.unwrap();
+    let (mut admin, _) = Client::login(&app, "admin@demo.co.zw", PW).await;
+    assert_eq!(admin.req("POST", &format!("/api/admin/users/{uid}/set-password"), Some(json!({"password": "TempPass2026"}))).await.0, StatusCode::OK);
+    let (mut c, s) = Client::login(&app, "chipo@demo.co.zw", "TempPass2026").await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, me) = c.req("GET", "/api/me", None).await;
+    assert_eq!(me["user"]["must_change_password"], json!(true));
+    assert_eq!(me["nav"], json!([]));
+    let (s, e) = c.req("GET", "/api/home", None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    assert_eq!(e["error"], "password_change_required");
+    assert_eq!(c.req("POST", "/api/auth/change-password", Some(json!({"current_password": "TempPass2026", "new_password": "MyOwnPassw0rd"}))).await.0, StatusCode::OK);
+    assert_eq!(c.req("GET", "/api/home", None).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn expired_guest_and_suspended_users_cannot_sign_in() {
+    let (app, _, st) = setup().await;
+    let (mut g, s) = Client::login(&app, "auditor@demo.co.zw", PW).await;
+    assert_eq!(s, StatusCode::OK);
+    sqlx::query("UPDATE users SET guest_expires_at = '2000-01-01T00:00:00Z' WHERE email = 'auditor@demo.co.zw'").execute(&st.db).await.unwrap();
+    assert_eq!(g.req("GET", "/api/me", None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(Client::login(&app, "auditor@demo.co.zw", PW).await.1, StatusCode::UNAUTHORIZED);
+
+    let uid: String = sqlx::query_scalar("SELECT id FROM users WHERE email = 'tariro@demo.co.zw'").fetch_one(&st.db).await.unwrap();
+    let (mut t, _) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    let (mut admin, _) = Client::login(&app, "admin@demo.co.zw", PW).await;
+    admin.req("POST", &format!("/api/admin/users/{uid}/status"), Some(json!({"status": "suspended"}))).await;
+    assert_eq!(t.req("GET", "/api/me", None).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn lockout_after_repeated_failures() {
+    let (app, _, _) = setup().await;
+    for _ in 0..5 {
+        assert_eq!(Client::login(&app, "tariro@demo.co.zw", "wrong-password-1").await.1, StatusCode::UNAUTHORIZED);
+    }
+    // Correct password is refused while locked.
+    assert_eq!(Client::login(&app, "tariro@demo.co.zw", PW).await.1, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn expense_policy_and_finance_flow() {
+    let (app, _, _) = setup().await;
+    let (mut t, _) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    // Small claim: auto-approved and queued for payment.
+    let (s, r) = t.req("POST", "/api/expenses", Some(json!({"merchant": "Test Cafe", "expense_date": "2026-11-20", "category": "Meals", "amount": 12.5, "currency": "USD"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(r["message"].as_str().unwrap().contains("auto-approved"));
+    // Large claim without receipt: exception for Finance.
+    let (_, r) = t.req("POST", "/api/expenses", Some(json!({"merchant": "Big Hotel", "expense_date": "2026-11-20", "category": "Accommodation", "amount": 600, "currency": "USD"}))).await;
+    let id = r["id"].as_str().unwrap().to_string();
+    // The employee cannot approve.
+    assert_eq!(t.req("POST", &format!("/api/finance/expenses/{id}/decision"), Some(json!({"decision": "approve", "note": "x"}))).await.0, StatusCode::FORBIDDEN);
+    let (mut f, _) = Client::login(&app, "finance@demo.co.zw", PW).await;
+    let (_, q) = f.req("GET", "/api/finance/exceptions", None).await;
+    let item = q["items"].as_array().unwrap().iter().find(|e| e["id"] == id.as_str()).unwrap().clone();
+    assert_eq!(item["exception_reason"], "Over limit per claim");
+    // Exceptions need a note.
+    assert_eq!(f.req("POST", &format!("/api/finance/expenses/{id}/decision"), Some(json!({"decision": "approve"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(f.req("POST", &format!("/api/finance/expenses/{id}/decision"), Some(json!({"decision": "approve", "note": "Pre-approved trip"}))).await.0, StatusCode::OK);
+    let (_, p) = f.req("GET", "/api/finance/payments?status=pending", None).await;
+    assert!(p["items"].as_array().unwrap().iter().any(|x| x["payee"] == "Tariro Ncube"));
+}
+
+#[tokio::test]
+async fn module_access_adds_and_removes_single_modules() {
+    let (app, _, _) = setup().await;
+    let (mut admin, _) = Client::login(&app, "admin@demo.co.zw", PW).await;
+    let (s, list) = admin.req("GET", "/api/admin/module-access", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let people = list["people"].as_array().unwrap();
+    let id = |email: &str| people.iter().find(|p| p["email"] == email).unwrap()["id"].as_str().unwrap().to_string();
+    let modules = list["modules"].as_array().unwrap();
+    // Umbrella is not a card; its small modules are.
+    assert!(!modules.iter().any(|m| m["key"] == "ops.compliance"));
+    let add_loc = modules.iter().find(|m| m["key"] == "ops.loc_add").unwrap();
+    assert!(add_loc["members"].as_array().unwrap().iter().any(|m| m["email"] == "compliance@demo.co.zw" && m["groups"][0] == "Compliance Officers"));
+
+    // Give Tariro just the locations map.
+    let (mut tariro, _) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    assert_eq!(tariro.req("GET", "/api/compliance/locations", None).await.0, StatusCode::FORBIDDEN);
+    let (s, r) = admin.req("POST", "/api/admin/module-access/ops.map/members", Some(json!({"user_id": id("tariro@demo.co.zw")}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(r["warning"].is_null());
+    assert_eq!(tariro.req("GET", "/api/compliance/locations", None).await.0, StatusCode::OK);
+    assert_ne!(tariro.req("POST", "/api/compliance/locations/import", Some(json!({"items": [{"name": "x"}]}))).await.0, StatusCode::OK);
+    let (_, me) = tariro.req("GET", "/api/me", None).await;
+    assert!(nav_paths(&me).contains(&"/e/compliance".to_string()));
+
+    // Take "Add locations" from one Compliance Officer; the rest of the group stays.
+    let cid = id("compliance@demo.co.zw");
+    let (s, r) = admin.req("DELETE", &format!("/api/admin/module-access/ops.loc_add/members/{cid}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(r["note"].as_str().unwrap().contains("through a group"));
+    let (mut comp, _) = Client::login(&app, "compliance@demo.co.zw", PW).await;
+    assert_eq!(comp.req("GET", "/api/compliance/locations", None).await.0, StatusCode::OK);
+    assert_eq!(comp.req("POST", "/api/compliance/locations", Some(json!({}))).await.0, StatusCode::FORBIDDEN);
+    let (s, _) = comp.req("GET", "/api/compliance/inspections", None).await;
+    assert_eq!(s, StatusCode::OK);
+    // ...and adding them back lifts the block.
+    admin.req("POST", "/api/admin/module-access/ops.loc_add/members", Some(json!({"user_id": cid}))).await;
+    let (_, me) = comp.req("GET", "/api/me", None).await;
+    assert!(has(&me, "ops.loc_add"));
+
+    // Finance-portal module for a plain employee: added, with a warning that it has no effect yet.
+    let (_, r) = admin.req("POST", "/api/admin/module-access/fin.ocr/members", Some(json!({"user_id": id("chipo@demo.co.zw")}))).await;
+    assert!(r["warning"].as_str().unwrap().contains("Finance portal"));
+
+    // Non-admins can't see the module-access API at all.
+    assert_eq!(tariro.req("GET", "/api/admin/module-access", None).await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn ocr_requires_module_and_api_key() {
+    let (app, _, _) = setup().await;
+    let (mut chipo, _) = Client::login(&app, "chipo@demo.co.zw", PW).await;
+    // Anyone with Receipts can bulk-upload and check their own receipts.
+    assert_eq!(chipo.req("GET", "/api/ocr/documents", None).await.0, StatusCode::OK);
+    let (mut tariro, _) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    let (s, st) = tariro.req("GET", "/api/ocr/status", None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(st["configured"], false);
+    // Finance sees the company-wide view.
+    let (mut fin, _) = Client::login(&app, "finance@demo.co.zw", PW).await;
+    assert_eq!(fin.req("GET", "/api/ocr/receipts?scope=all", None).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn my_vehicle_is_driver_only_and_server_checked() {
+    let (app, _, _st) = setup().await;
+    // Tariro drives two vehicles (demo); Chipo drives none.
+    let (mut t, _) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    let (_, me) = t.req("GET", "/api/me", None).await;
+    assert!(has(&me, "emp.vehicle") && nav_paths(&me).contains(&"/e/my-vehicle".to_string()));
+    let (s, mine) = t.req("GET", "/api/my-vehicle", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let items = mine["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|v| v.get("service_cost").is_none()));
+    let hilux = items.iter().find(|v| v["registration"] == "AEZ 4512").unwrap()["id"].as_str().unwrap().to_string();
+
+    let (mut c, _) = Client::login(&app, "chipo@demo.co.zw", PW).await;
+    let (_, me) = c.req("GET", "/api/me", None).await;
+    assert!(!has(&me, "emp.vehicle") && !nav_paths(&me).contains(&"/e/my-vehicle".to_string()));
+    assert_eq!(c.req("GET", &format!("/api/my-vehicle/{hilux}"), None).await.0, StatusCode::FORBIDDEN);
+
+    // Another driver's vehicle looks like it doesn't exist.
+    let (mut n, _) = Client::login(&app, "compliance@demo.co.zw", PW).await;
+    assert_eq!(n.req("GET", &format!("/api/my-vehicle/{hilux}"), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(n.req("POST", &format!("/api/my-vehicle/{hilux}/mileage"), Some(json!({"reading": 70000}))).await.0, StatusCode::NOT_FOUND);
+    // Drivers can't reach Fleet Manager endpoints.
+    assert_eq!(t.req("GET", "/api/fleet/issues", None).await.0, StatusCode::FORBIDDEN);
+
+    // Mileage can't go down; a normal reading is accepted; a big jump is held for review.
+    let (s, _) = t.req("POST", &format!("/api/my-vehicle/{hilux}/mileage"), Some(json!({"reading": 61000}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (_, r) = t.req("POST", &format!("/api/my-vehicle/{hilux}/mileage"), Some(json!({"reading": 61300}))).await;
+    assert_eq!(r["status"], "Accepted");
+    let (_, r) = t.req("POST", &format!("/api/my-vehicle/{hilux}/mileage"), Some(json!({"reading": 95000}))).await;
+    assert_eq!(r["status"], "Flagged");
+    let (_, d) = t.req("GET", &format!("/api/my-vehicle/{hilux}"), None).await;
+    assert_eq!(d["vehicle"]["mileage"], 61300);
+
+    // Report an issue: the fleet manager is notified and answers; the driver sees the reply only.
+    let (s, r) = t.req("POST", &format!("/api/my-vehicle/{hilux}/issues"), Some(json!({
+        "category": "Brakes", "severity": "High", "title": "Brakes squeal", "description": "Loud squeal when braking.", "safety_risk": true
+    }))).await;
+    assert_eq!(s, StatusCode::OK);
+    let iid = r["id"].as_str().unwrap().to_string();
+    let (mut f, _) = Client::login(&app, "fleet@demo.co.zw", PW).await;
+    let (_, notes) = f.req("GET", "/api/notifications", None).await;
+    assert!(notes["items"].as_array().unwrap().iter().any(|x| x["kind"] == "vehicle.issue_reported"));
+    let (s, _) = f.req("POST", &format!("/api/fleet/issues/{iid}"), Some(json!({"message": "Check pads first", "internal": true}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = f.req("POST", &format!("/api/fleet/issues/{iid}"), Some(json!({"status": "Scheduled", "message": "Booked for Thursday", "create_job": true}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, issue) = t.req("GET", &format!("/api/my-vehicle/issues/{iid}"), None).await;
+    assert_eq!(issue["status"], "Scheduled");
+    assert!(issue["updates"].as_array().unwrap().iter().all(|u| u["internal"] == 0));
+    assert!(issue.get("garage_job_id").is_none());
+    let (_, tn) = t.req("GET", "/api/notifications", None).await;
+    assert!(tn["items"].as_array().unwrap().iter().any(|x| x["kind"] == "vehicle.issue_update"));
+
+    // Unassigning removes access straight away.
+    let (_, v) = f.req("GET", &format!("/api/fleet/vehicles/{hilux}"), None).await;
+    let tariro = v["drivers"].as_array().unwrap().iter().find(|d| d["email"] == "tariro@demo.co.zw").unwrap()["user_id"].as_str().unwrap().to_string();
+    assert_eq!(f.req("DELETE", &format!("/api/fleet/vehicles/{hilux}/drivers/{tariro}"), None).await.0, StatusCode::OK);
+    assert_eq!(t.req("GET", &format!("/api/my-vehicle/{hilux}"), None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(t.req("GET", "/api/my-vehicle", None).await.1["items"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn kitchen_portal_and_company_module_switch() {
+    let (app, _, _st) = setup().await;
+    // Demo: the Head Cook is Kitchen Manager.
+    let (mut k, _) = Client::login(&app, "kitchen@demo.co.zw", PW).await;
+    let (_, me) = k.req("GET", "/api/me", None).await;
+    assert!(has(&me, "kit.dashboard") && nav_paths(&me).contains(&"/k/dashboard".to_string()) && nav_paths(&me).contains(&"/k/settings".to_string()));
+    assert_eq!(k.req("GET", "/api/kitchen/dashboard", None).await.0, StatusCode::OK);
+    // An ordinary employee has no Kitchen portal.
+    let (mut c, _) = Client::login(&app, "chipo@demo.co.zw", PW).await;
+    assert_eq!(c.req("GET", "/api/kitchen/dashboard", None).await.0, StatusCode::FORBIDDEN);
+
+    // The manager adds Chipo as Kitchen Staff: dashboard yes, settings and staff management no.
+    let (_, staff) = k.req("GET", "/api/kitchen/staff", None).await;
+    let chipo = staff["people"].as_array().unwrap().iter().find(|p| p["email"] == "chipo@demo.co.zw").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(k.req("POST", "/api/kitchen/staff", Some(json!({"user_id": chipo, "role": "staff"}))).await.0, StatusCode::OK);
+    assert_eq!(c.req("GET", "/api/kitchen/dashboard", None).await.0, StatusCode::OK);
+    assert_eq!(c.req("PUT", "/api/kitchen/settings", Some(json!({"kitchen_name": "X", "registration_cutoff": "10:00"}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(c.req("GET", "/api/kitchen/staff", None).await.0, StatusCode::FORBIDDEN);
+    // A role that isn't a kitchen role is refused.
+    assert_eq!(k.req("POST", "/api/kitchen/staff", Some(json!({"user_id": chipo, "role": "finance"}))).await.0, StatusCode::BAD_REQUEST);
+
+    // Settings are validated and saved.
+    let (s, _) = k.req("PUT", "/api/kitchen/settings", Some(json!({"kitchen_name": "Head office canteen", "registration_cutoff": "09:30", "max_meals_per_day": 1}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(k.req("PUT", "/api/kitchen/settings", Some(json!({"kitchen_name": "Y", "registration_cutoff": "9:30"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(k.req("POST", "/api/kitchen/meal-types", Some(json!({"name": "Supper", "starts_at": "19:00", "ends_at": "18:00"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(k.req("POST", "/api/kitchen/meal-types", Some(json!({"name": "Supper", "starts_at": "18:00", "ends_at": "19:30", "expected_qty": 5}))).await.0, StatusCode::OK);
+    // The last Kitchen Manager can't remove themselves.
+    let (_, me) = k.req("GET", "/api/me", None).await;
+    let kid = me["user"]["id"].as_str().unwrap().to_string();
+    assert_eq!(k.req("DELETE", &format!("/api/kitchen/staff/{kid}/manager"), None).await.0, StatusCode::BAD_REQUEST);
+
+    // Company Admin switches the module off: menus and API go, data stays.
+    let (mut a, _) = Client::login(&app, "admin@demo.co.zw", PW).await;
+    assert_eq!(a.req("PUT", "/api/admin/modules/kitchen", Some(json!({"in_use": false}))).await.0, StatusCode::OK);
+    let (_, me) = k.req("GET", "/api/me", None).await;
+    assert!(!has(&me, "kit.dashboard") && !has(&me, "ops.kitchen"));
+    assert_eq!(k.req("GET", "/api/kitchen/settings", None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(a.req("PUT", "/api/admin/modules/kitchen", Some(json!({"in_use": true}))).await.0, StatusCode::OK);
+    let (_, s) = k.req("GET", "/api/kitchen/settings", None).await;
+    assert_eq!(s["settings"]["kitchen_name"], "Head office canteen");
+    // Only the Company Admin can switch modules (the admin API is hidden from everyone else).
+    assert_eq!(k.req("PUT", "/api/admin/modules/kitchen", Some(json!({"in_use": false}))).await.0, StatusCode::NOT_FOUND);
+}
+
+/// The phone's side of the API: bearer token, no cookie.
+async fn phone_req(app: &Router, method: &str, path: &str, token: Option<&str>, body: Value) -> (StatusCode, Value) {
+    let mut b = Request::builder().method(method).uri(path).header(header::CONTENT_TYPE, "application/json");
+    if let Some(t) = token { b = b.header(header::AUTHORIZATION, format!("Bearer {t}")); }
+    let res = app.clone().oneshot(b.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+    let s = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (s, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn mdm_enroll_then_track_only_when_lost() {
+    let (app, _, st) = setup().await;
+    let apk = st.cfg.data_dir.join("coreops-device.apk");
+    std::fs::write(&apk, b"PK fake apk for tests").unwrap();
+    unsafe { std::env::set_var("DEVICE_APK", &apk); }
+
+    // IT creates an enrollment QR code.
+    let (mut it, _) = Client::login(&app, "it@demo.co.zw", PW).await;
+    let (s, code) = it.req("POST", "/api/devices/enrollment", Some(json!({"label": "Head office", "days": 7, "server_url": "http://10.0.2.2:8080"}))).await;
+    assert_eq!(s, StatusCode::OK, "{code}");
+    assert!(code["qr_svg"].as_str().unwrap().starts_with("<?xml") || code["qr_svg"].as_str().unwrap().contains("<svg"));
+    let c = code["code"].as_str().unwrap().to_string();
+    assert_eq!(code["payload"]["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["code"], c.as_str());
+
+    // A bad code is refused; the registered Galaxy A55 (serial R58W30ABCD1) enrolls and is matched.
+    assert_eq!(phone_req(&app, "POST", "/api/device/enroll", None, json!({"code": "nope", "serial": "X"})).await.0, StatusCode::BAD_REQUEST);
+    let (s, e) = phone_req(&app, "POST", "/api/device/enroll", None, json!({"code": c, "serial": "R58W30ABCD1", "imei": "356000000000001",
+        "manufacturer": "samsung", "model": "SM-A556E", "android_version": "15", "sdk_int": 35, "app_version": "1.0", "device_owner": true, "method": "QR"})).await;
+    assert_eq!(s, StatusCode::OK, "{e}");
+    assert_eq!(e["state"], "Enrolled");
+    let token = e["token"].as_str().unwrap().to_string();
+    let device = e["device_id"].as_str().unwrap().to_string();
+
+    // Not lost: check-in carries no tracking, and locations are refused (not stored).
+    let (_, ci) = phone_req(&app, "POST", "/api/device/checkin", Some(&token), json!({"battery": 80})).await;
+    assert_eq!(ci["tracking"], false);
+    let (_, l) = phone_req(&app, "POST", "/api/device/locations", Some(&token), json!({"points": [{"lat": -18.97, "lng": 32.67}]})).await;
+    assert_eq!(l["accepted"], 0);
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM device_locations").fetch_one(&st.db).await.unwrap();
+    assert_eq!(n, 0);
+    assert_eq!(phone_req(&app, "POST", "/api/device/checkin", Some("wrong"), json!({})).await.0, StatusCode::UNAUTHORIZED);
+
+    // Another employee can't report this phone; its owner can. Employees can't see lost reports.
+    let (mut chipo, _) = Client::login(&app, "chipo@demo.co.zw", PW).await;
+    let asset: String = sqlx::query_scalar("SELECT id FROM it_assets WHERE serial = 'R58W30ABCD1'").fetch_one(&st.db).await.unwrap();
+    assert_eq!(chipo.req("POST", "/api/devices/lost", Some(json!({"asset_id": asset}))).await.0, StatusCode::NOT_FOUND);
+    let (mut owner, _) = Client::login(&app, "compliance@demo.co.zw", PW).await;
+    let (s, rep) = owner.req("POST", "/api/devices/lost", Some(json!({"asset_id": asset, "last_place": "Mutare bus terminus", "circumstances": "Left on a bus"}))).await;
+    assert_eq!(s, StatusCode::OK, "{rep}");
+    let rid = rep["id"].as_str().unwrap().to_string();
+    assert_eq!(owner.req("GET", "/api/devices/lost", None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(owner.req("GET", &format!("/api/devices/lost/{rid}"), None).await.0, StatusCode::FORBIDDEN);
+    let (_, notes) = it.req("GET", "/api/notifications", None).await;
+    assert!(notes["items"].as_array().unwrap().iter().any(|x| x["kind"] == "device.lost"));
+
+    // Reported is not tracked yet: still no location accepted.
+    let (_, ci) = phone_req(&app, "POST", "/api/device/checkin", Some(&token), json!({})).await;
+    assert_eq!(ci["lost"], true);
+    assert_eq!(ci["tracking"], false);
+    assert_eq!(phone_req(&app, "POST", "/api/device/locations", Some(&token), json!({"points": [{"lat": -18.97, "lng": 32.67}]})).await.1["accepted"], 0);
+
+    // IT starts tracking (reason required) → the phone gets a lock command and tracking; points are stored.
+    assert_eq!(it.req("POST", &format!("/api/devices/lost/{rid}/track"), Some(json!({}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(it.req("POST", &format!("/api/devices/lost/{rid}/track"), Some(json!({"reason": "Employee reported loss on a bus"}))).await.0, StatusCode::OK);
+    let (_, ci) = phone_req(&app, "POST", "/api/device/checkin", Some(&token), json!({})).await;
+    assert_eq!(ci["tracking"], true);
+    let lock = ci["commands"].as_array().unwrap().iter().find(|c| c["kind"] == "lock").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(phone_req(&app, "POST", &format!("/api/device/commands/{lock}"), Some(&token), json!({"ok": true})).await.0, StatusCode::OK);
+    let (_, l) = phone_req(&app, "POST", "/api/device/locations", Some(&token), json!({"points": [
+        {"lat": -18.9707, "lng": 32.6709, "accuracy": 12.0, "recorded_at": "2026-11-24T08:00:00Z"},
+        {"lat": -18.9712, "lng": 32.6720, "accuracy": 9.0, "recorded_at": "2026-11-24T08:01:00Z"}]})).await;
+    assert_eq!(l["accepted"], 2);
+    let (_, r) = it.req("GET", &format!("/api/devices/lost/{rid}"), None).await;
+    assert_eq!(r["trail"].as_array().unwrap().len(), 2);
+    assert!((r["report"]["last_lat"].as_f64().unwrap() + 18.9712).abs() < 1e-6);
+
+    // Wipe needs its own permission and the typed name.
+    let (_, d) = it.req("GET", &format!("/api/devices/{device}"), None).await;
+    let tag = d["device"]["asset_tag"].as_str().unwrap().to_string();
+    assert_eq!(it.req("POST", &format!("/api/devices/{device}/commands"), Some(json!({"kind": "wipe", "confirm": "nope"}))).await.0, StatusCode::BAD_REQUEST);
+    let (mut fleet, _) = Client::login(&app, "fleet@demo.co.zw", PW).await;
+    assert_eq!(fleet.req("POST", &format!("/api/devices/{device}/commands"), Some(json!({"kind": "wipe", "confirm": tag}))).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(it.req("POST", &format!("/api/devices/{device}/commands"), Some(json!({"kind": "ring"}))).await.0, StatusCode::OK);
+
+    // Found → tracking stops; locations are refused again; the owner is told.
+    assert_eq!(it.req("POST", &format!("/api/devices/lost/{rid}/close"), Some(json!({"outcome": "Found", "note": "Handed in at the depot"}))).await.0, StatusCode::OK);
+    let (_, ci) = phone_req(&app, "POST", "/api/device/checkin", Some(&token), json!({})).await;
+    assert_eq!(ci["tracking"], false);
+    assert_eq!(ci["lost"], false);
+    assert_eq!(phone_req(&app, "POST", "/api/device/locations", Some(&token), json!({"points": [{"lat": -18.0, "lng": 31.0}]})).await.1["accepted"], 0);
+    let (_, on) = owner.req("GET", "/api/notifications", None).await;
+    assert!(on["items"].as_array().unwrap().iter().any(|x| x["kind"] == "device.tracking"));
+
+    // Factory reset → same serial enrolls again: reset detected, same device and asset kept; old secret stops working.
+    let (_, e2) = phone_req(&app, "POST", "/api/device/enroll", None, json!({"code": c, "serial": "R58W30ABCD1", "device_owner": true})).await;
+    assert_eq!(e2["device_id"], device.as_str());
+    assert_eq!(e2["state"], "Enrolled");
+    assert_eq!(phone_req(&app, "POST", "/api/device/checkin", Some(&token), json!({})).await.0, StatusCode::UNAUTHORIZED);
+    let reset: i64 = sqlx::query_scalar("SELECT reset_detected FROM device_enrollments WHERE device_id = ? ORDER BY enrolled_at DESC, rowid DESC LIMIT 1").bind(&device).fetch_one(&st.db).await.unwrap();
+    assert_eq!(reset, 1);
+
+    // An unknown phone waits for IT to verify it.
+    let (_, e3) = phone_req(&app, "POST", "/api/device/enroll", None, json!({"code": c, "serial": "UNREGISTERED-9"})).await;
+    assert_eq!(e3["state"], "Needs verification");
+}
+
+
+#[tokio::test]
+async fn mobile_app_signs_in_once_with_a_code() {
+    let (app, _, _st) = setup().await;
+    let (mut c, _) = Client::login(&app, "chipo@demo.co.zw", PW).await;
+    let (s, code) = c.req("POST", "/api/me/app-code", Some(json!({}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(code["qr_svg"].as_str().unwrap().contains("<svg"));
+    let typed = code["code"].as_str().unwrap().to_lowercase(); // case and dash don't matter
+    let (s, r) = phone_req(&app, "POST", "/api/mobile/signin", None, json!({"code": typed, "device_name": "Pixel"})).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let token = r["token"].as_str().unwrap().to_string();
+    assert!(token.starts_with("app_"));
+    // The app's session works like the web one, with the same permissions.
+    let me = app.clone().oneshot(Request::builder().uri("/api/me").header(header::AUTHORIZATION, format!("Bearer {token}")).body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(me.status(), StatusCode::OK);
+    let fin = app.clone().oneshot(Request::builder().uri("/api/finance/dashboard").header(header::AUTHORIZATION, format!("Bearer {token}")).body(Body::empty()).unwrap()).await.unwrap();
+    assert!(fin.status() == StatusCode::FORBIDDEN || fin.status() == StatusCode::NOT_FOUND);
+    // A code works once.
+    assert_eq!(phone_req(&app, "POST", "/api/mobile/signin", None, json!({"code": typed})).await.0, StatusCode::BAD_REQUEST);
+    // Only the Company Admin creates codes for other people.
+    let (_, me) = c.req("GET", "/api/me", None).await;
+    let chipo = me["user"]["id"].as_str().unwrap().to_string();
+    assert_eq!(c.req("POST", &format!("/api/admin/users/{chipo}/app-code"), Some(json!({}))).await.0, StatusCode::FORBIDDEN);
+    let (mut a, _) = Client::login(&app, "admin@demo.co.zw", PW).await;
+    let (s, r) = a.req("POST", &format!("/api/admin/users/{chipo}/app-code"), Some(json!({}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(phone_req(&app, "POST", "/api/mobile/signin", None, json!({"code": r["code"]})).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn lunch_today_only_marked_automatically_and_on_the_sheet() {
+    let (app, _, st) = setup().await;
+    // The kitchen manager keeps today's orders open for the test and puts two dishes on the menu.
+    let (mut k, _) = Client::login(&app, "kitchen@demo.co.zw", PW).await;
+    let (s, r) = k.req("PUT", "/api/kitchen/settings", Some(json!({"kitchen_name": "Canteen", "registration_cutoff": "23:59", "max_meals_per_day": 1}))).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let (mut t, _) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    let (s0, o0) = t.req("GET", "/api/meals/orders", None).await;
+    assert_eq!(s0, StatusCode::OK, "{o0}");
+    let today = o0["today"].as_str().unwrap().to_string();
+    let tomorrow = (chrono::NaiveDate::parse_from_str(&today, "%Y-%m-%d").unwrap() + chrono::Duration::days(1)).to_string();
+    let (s, d1) = k.req("POST", "/api/kitchen/dishes", Some(json!({"date": today, "name": "Sadza and beef stew"}))).await;
+    assert_eq!(s, StatusCode::OK, "{d1}");
+    let stew = d1["id"].as_str().unwrap().to_string();
+    assert_eq!(k.req("POST", "/api/kitchen/dishes", Some(json!({"date": today, "name": "Rice and chicken", "description": "With greens"}))).await.0, StatusCode::OK);
+
+    // First visit: dietary needs not set yet; only known options are kept.
+    let (_, o) = t.req("GET", "/api/meals/orders", None).await;
+    assert_eq!(o["dietary_set"], false);
+    assert_eq!(o["dishes"].as_array().unwrap().len(), 2);
+    assert_eq!(t.req("PUT", "/api/meals/dietary", Some(json!({"items": ["Halal", "Made up"], "note": "No chilli"}))).await.0, StatusCode::OK);
+    let (_, diet) = t.req("GET", "/api/meals/dietary", None).await;
+    assert_eq!(diet["set"], true);
+    assert_eq!(diet["items"], json!(["Halal"]));
+
+    // Lunch for today only; one per person.
+    assert_eq!(t.req("POST", "/api/meals/orders", Some(json!({"date": tomorrow, "for": "self"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(t.req("POST", "/api/meals/orders", Some(json!({"for": "self", "dish_id": stew}))).await.0, StatusCode::OK);
+    assert_eq!(t.req("POST", "/api/meals/orders", Some(json!({"for": "self"}))).await.0, StatusCode::BAD_REQUEST);
+    // Colleagues in the same department only; guests allowed.
+    let chipo = o["colleagues"].as_array().unwrap().iter().find(|p| p["name"] == "Chipo Marufu").expect("same department")["id"].as_str().unwrap().to_string();
+    assert_eq!(t.req("POST", "/api/meals/orders", Some(json!({"for": "colleague", "user_id": chipo}))).await.0, StatusCode::OK);
+    let (mut a, _) = Client::login(&app, "admin@demo.co.zw", PW).await;
+    let (_, users) = a.req("GET", "/api/admin/users", None).await;
+    let farai = users["items"].as_array().unwrap().iter().find(|u| u["email"] == "finance@demo.co.zw").unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(t.req("POST", "/api/meals/orders", Some(json!({"for": "colleague", "user_id": farai}))).await.0, StatusCode::BAD_REQUEST);
+    // Only the kitchen orders on behalf of anyone.
+    assert_eq!(t.req("POST", "/api/meals/orders", Some(json!({"for": "employee", "user_id": farai}))).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(t.req("POST", "/api/meals/orders", Some(json!({"for": "guest", "guest_name": "Mr Dube", "guest_company": "Client Ltd"}))).await.0, StatusCode::OK);
+
+    // Marked automatically: on the employee side straight away.
+    let (_, mine) = t.req("GET", "/api/meals/mine", None).await;
+    assert!(mine["days"].as_array().unwrap().iter().any(|d| d == &json!(today)) || today[..7] != chrono::Utc::now().format("%Y-%m").to_string());
+    // Chipo was told, sees it and cancels: the mark goes too.
+    let (mut c, _) = Client::login(&app, "chipo@demo.co.zw", PW).await;
+    let (_, n) = c.req("GET", "/api/notifications", None).await;
+    assert!(n["items"].as_array().unwrap().iter().any(|x| x["kind"] == "meal.ordered"));
+    let (_, co) = c.req("GET", "/api/meals/orders", None).await;
+    let cid = co["orders"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(c.req("DELETE", &format!("/api/meals/orders/{cid}"), None).await.0, StatusCode::OK);
+    let marked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM meal_entries WHERE user_id = ? AND meal_date = ?").bind(&chipo).bind(&today).fetch_one(&st.db).await.unwrap();
+    assert_eq!(marked, 0);
+
+    // The kitchen orders for Farai (another department) on their behalf.
+    let (s, r) = k.req("POST", "/api/meals/orders", Some(json!({"for": "employee", "user_id": farai}))).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let (_, ko) = k.req("GET", &format!("/api/kitchen/orders?date={today}"), None).await;
+    let items = ko["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3); // Tariro, Mr Dube, Farai
+    let tr = items.iter().find(|x| x["name"] == "Tariro Ncube").unwrap();
+    assert_eq!(tr["dish"], "Sadza and beef stew");
+    assert!(tr["dietary"].as_str().unwrap().contains("Halal"));
+    let (_, rq) = k.req("GET", "/api/kitchen/requests?days=7", None).await;
+    assert_eq!(rq["days"].as_array().unwrap().last().unwrap()["requests"], 3);
+
+    // A sheet for today (every weekday): employees with their number, the guest as "External".
+    let (s, sh) = k.req("POST", "/api/kitchen/sheets", Some(json!({"start": today, "end": today, "weekdays": [0, 1, 2, 3, 4, 5, 6]}))).await;
+    assert_eq!(s, StatusCode::OK, "{sh}");
+    let (_, g) = k.req("GET", &format!("/api/kitchen/sheets/{}", sh["id"].as_str().unwrap()), None).await;
+    let rows = g["rows"].as_array().unwrap();
+    let guest = rows.iter().find(|r| r["name"] == "Mr Dube (Client Ltd)").unwrap();
+    assert_eq!(guest["number"], "External");
+    assert_eq!(guest["marks"], json!([true]));
+    assert_eq!(rows.iter().find(|r| r["name"] == "Tariro Ncube").unwrap()["marks"], json!([true]));
+    assert_eq!(rows.iter().find(|r| r["name"] == "Chipo Marufu").unwrap()["marks"], json!([false]));
+    assert!(g["per_day"][0].as_i64().unwrap() >= 3); // ours plus the demo data's
+    // Bad sheets are refused; an employee can't change sheets.
+    assert_eq!(k.req("POST", "/api/kitchen/sheets", Some(json!({"start": today, "end": "2000-01-01"}))).await.0, StatusCode::BAD_REQUEST);
+    assert_ne!(t.req("POST", "/api/kitchen/sheets", Some(json!({"start": today, "end": today}))).await.0, StatusCode::OK);
+    // The workbook builds (one tab per sheet).
+    let tenant: String = sqlx::query_scalar("SELECT tenant_id FROM users WHERE email = 'kitchen@demo.co.zw'").fetch_one(&st.db).await.unwrap();
+    let bytes = crate::routes::kitchen::lunch::workbook(&st.db, &tenant).await.unwrap();
+    assert!(bytes.len() > 1000 && bytes.starts_with(b"PK"));
+    // Microsoft 365: validated; the secret is never sent back.
+    assert_eq!(k.req("PUT", "/api/kitchen/m365", Some(json!({"directory_id": "nope", "client_id": "x"}))).await.0, StatusCode::BAD_REQUEST);
+    let ok = json!({"directory_id": "11111111-2222-3333-4444-555555555555", "client_id": "66666666-7777-8888-9999-000000000000", "client_secret": "s3cret",
+                    "target_kind": "sharepoint", "target": "https://demo.sharepoint.com/sites/Kitchen", "folder": "Lunch", "file_name": "Register", "enabled": false});
+    assert_eq!(k.req("PUT", "/api/kitchen/m365", Some(ok)).await.0, StatusCode::OK);
+    let (_, m) = k.req("GET", "/api/kitchen/m365", None).await;
+    assert_eq!(m["has_secret"], true);
+    assert!(m.get("client_secret").is_none());
+    assert_eq!(m["file_name"], "Register.xlsx");
+}
+
+#[tokio::test]
+async fn bulk_import_locations_without_inspections() {
+    let (app, _, _st) = setup().await;
+    let (mut c, _) = Client::login(&app, "compliance@demo.co.zw", PW).await;
+    let rows = json!({"items": [
+        {"name": "Mukuru Test Branch", "loc_type": "Branch", "province": "Harare", "lat": -17.8292, "lng": 31.0522, "address": "18 Sam Nujoma Street"},
+        {"name": "Spar Test", "loc_type": "Booth", "province": "Harare", "partner_name": "Spar", "lat": -17.78, "lng": 31.09},
+        {"name": "Outside", "loc_type": "Booth", "province": "Harare", "partner_name": "X", "lat": 51.5, "lng": -0.12},
+        {"name": "Bad type", "loc_type": "Kiosk", "province": "Harare", "lat": -17.8, "lng": 31.0}
+    ]});
+    let (s, r) = c.req("POST", "/api/compliance/locations/import", Some(rows.clone())).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["added"], 2);
+    assert_eq!(r["rejected"], 2);
+    assert_eq!(r["problems"].as_array().unwrap().len(), 2);
+    // Running it again adds nothing new.
+    let (_, again) = c.req("POST", "/api/compliance/locations/import", Some(rows)).await;
+    assert_eq!(again["added"], 0);
+    assert_eq!(again["skipped"], 2);
+    // Imported: no inspection score, position from the address, not GPS-verified, partner set.
+    let (_, list) = c.req("GET", "/api/compliance/locations?q=Test", None).await;
+    let items = list["items"].as_array().unwrap();
+    let b = items.iter().find(|l| l["name"] == "Mukuru Test Branch").unwrap();
+    assert!(b["score"].is_null());
+    assert_eq!(b["position_method"], "Address lookup");
+    assert_eq!(b["gps_verified"], 0);
+    assert_eq!(b["address"], "18 Sam Nujoma Street");
+    let spar = items.iter().find(|l| l["name"] == "Spar Test").unwrap();
+    assert_eq!(spar["partner_status"], "Third-Party Partner");
+    // People without the "add location" right cannot import.
+    let (mut e, _) = Client::login(&app, "chipo@demo.co.zw", PW).await;
+    assert_ne!(e.req("POST", "/api/compliance/locations/import", Some(json!({"items": [{"name": "x"}]}))).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn petty_cash_goes_to_the_chosen_approver_then_finance_and_can_be_split_by_department() {
+    let (app, _, st) = setup().await;
+    let chipo: String = sqlx::query_scalar("SELECT id FROM users WHERE email = 'chipo@demo.co.zw'").fetch_one(&st.db).await.unwrap();
+    let (mut tariro, _) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    // An approver is required, and it can't be yourself.
+    let body = |a: &str| json!({"kind": "petty_cash", "title": "Client lunch", "amount": 40, "currency": "USD", "approver_id": a});
+    assert_eq!(tariro.req("POST", "/api/requests", Some(body(""))).await.0, StatusCode::BAD_REQUEST);
+    let (_, appr) = tariro.req("GET", "/api/requests/approvers", None).await;
+    assert!(appr["items"].as_array().unwrap().iter().any(|a| a["id"] == chipo.as_str()));
+    let (s, r) = tariro.req("POST", "/api/requests", Some(body(&chipo))).await;
+    assert_eq!(s, StatusCode::OK);
+    let id = r["id"].as_str().unwrap().to_string();
+    // Finance can't decide before the approver.
+    let (mut fin, _) = Client::login(&app, "finance@demo.co.zw", PW).await;
+    assert_eq!(fin.req("POST", &format!("/api/finance/requests/{id}/decision"), Some(json!({"decision": "approve"}))).await.0, StatusCode::NOT_FOUND);
+    // Someone else can't act as the approver.
+    assert_eq!(fin.req("POST", &format!("/api/requests/{id}/approver-decision"), Some(json!({"decision": "approve"}))).await.0, StatusCode::NOT_FOUND);
+    let (mut c, _) = Client::login(&app, "chipo@demo.co.zw", PW).await;
+    let (_, q) = c.req("GET", "/api/requests/to-approve", None).await;
+    assert!(q["items"].as_array().unwrap().iter().any(|x| x["id"] == id.as_str() && x["status"] == "Awaiting approver"));
+    assert_eq!(c.req("GET", &format!("/api/requests/{id}"), None).await.0, StatusCode::OK);
+    assert_eq!(c.req("POST", &format!("/api/requests/{id}/approver-decision"), Some(json!({"decision": "approve"}))).await.0, StatusCode::OK);
+    assert_eq!(fin.req("POST", &format!("/api/finance/requests/{id}/decision"), Some(json!({"decision": "approve"}))).await.0, StatusCode::OK);
+    let status: String = sqlx::query_scalar("SELECT status FROM requests WHERE id = ?").bind(&id).fetch_one(&st.db).await.unwrap();
+    assert_eq!(status, "Approved");
+
+    // Finance gives 600 to a department: split between people (must add up), or one custodian.
+    let (_, deps) = fin.req("GET", "/api/finance/petty-cash/departments", None).await;
+    let dep = deps["items"].as_array().unwrap().iter().find(|d| d["people"].as_array().unwrap().len() >= 2).unwrap().clone();
+    let people: Vec<String> = dep["people"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().to_string()).collect();
+    let did = dep["id"].as_str().unwrap();
+    let bad = json!({"department_id": did, "purpose": "Field visits", "amount": 600, "mode": "split", "allocations": [{"user_id": people[0], "amount": 300}, {"user_id": people[1], "amount": 200}]});
+    assert_eq!(fin.req("POST", "/api/finance/petty-cash/issue", Some(bad)).await.0, StatusCode::BAD_REQUEST);
+    let good = json!({"department_id": did, "purpose": "Field visits", "amount": 600, "mode": "split", "allocations": [{"user_id": people[0], "amount": 300}, {"user_id": people[1], "amount": 300}]});
+    let (s, r) = fin.req("POST", "/api/finance/petty-cash/issue", Some(good)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(r["references"].as_array().unwrap().len(), 2);
+    let queued: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments p JOIN requests r ON r.id = p.source_id WHERE r.batch_ref = ?").bind(r["batch"].as_str().unwrap()).fetch_one(&st.db).await.unwrap();
+    assert_eq!(queued, 2);
+    let whole = json!({"department_id": did, "purpose": "Office float", "amount": 600, "mode": "department", "custodian_id": people[0]});
+    let (s, r) = fin.req("POST", "/api/finance/petty-cash/issue", Some(whole)).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(r["references"].as_array().unwrap().len(), 1);
+    // Employees can't issue.
+    assert_eq!(tariro.req("POST", "/api/finance/petty-cash/issue", Some(json!({"department_id": did, "purpose": "x", "amount": 1, "mode": "department", "custodian_id": people[0]}))).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn provincial_managers_remove_only_their_own_locations() {
+    let (app, _, st) = setup().await;
+    let nyasha: String = sqlx::query_scalar("SELECT id FROM users WHERE email = 'compliance@demo.co.zw'").fetch_one(&st.db).await.unwrap();
+    let mine: String = sqlx::query_scalar("SELECT location_id FROM location_managers WHERE user_id = ? LIMIT 1").bind(&nyasha).fetch_one(&st.db).await.unwrap();
+    let other: String = sqlx::query_scalar("SELECT id FROM locations WHERE id NOT IN (SELECT location_id FROM location_managers WHERE user_id = ?) LIMIT 1").bind(&nyasha).fetch_one(&st.db).await.unwrap();
+    let (mut c, _) = Client::login(&app, "compliance@demo.co.zw", PW).await;
+    // Someone else's location only: refused.
+    assert_eq!(c.req("POST", "/api/compliance/locations/remove", Some(json!({"ids": [other]}))).await.0, StatusCode::BAD_REQUEST);
+    let (s, r) = c.req("POST", "/api/compliance/locations/remove", Some(json!({"ids": [mine, other], "reason": "Closed"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(r["removed"], 1);
+    assert_eq!(r["refused"], 1);
+    let (_, list) = c.req("GET", "/api/compliance/locations", None).await;
+    assert!(!list["items"].as_array().unwrap().iter().any(|l| l["id"] == mine.as_str()));
+    assert!(list["items"].as_array().unwrap().iter().any(|l| l["id"] == other.as_str()));
+    assert_eq!(c.req("GET", &format!("/api/compliance/locations/{mine}"), None).await.0, StatusCode::NOT_FOUND);
+    // An employee without location rights can't remove anything.
+    let (mut t, _) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    assert_eq!(t.req("POST", "/api/compliance/locations/remove", Some(json!({"ids": [other]}))).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_new_inspection_is_scored_and_updates_the_location() {
+    let (app, _, st) = setup().await;
+    let nyasha: String = sqlx::query_scalar("SELECT id FROM users WHERE email = 'compliance@demo.co.zw'").fetch_one(&st.db).await.unwrap();
+    let mine: String = sqlx::query_scalar("SELECT location_id FROM location_managers WHERE user_id = ? LIMIT 1").bind(&nyasha).fetch_one(&st.db).await.unwrap();
+    let (mut c, _) = Client::login(&app, "compliance@demo.co.zw", PW).await;
+    let (_, tpl) = c.req("GET", "/api/compliance/template", None).await;
+    let keys: Vec<String> = tpl["categories"].as_array().unwrap().iter().flat_map(|c| c["items"].as_array().unwrap().iter().map(|i| i["key"].as_str().unwrap().to_string())).collect();
+    // Every item but one "Yes", one "No": the score is Yes / (Yes + No).
+    let mut answers = serde_json::Map::new();
+    for (i, k) in keys.iter().enumerate() { answers.insert(k.clone(), json!({"answer": if i == 0 { "No" } else { "Yes" }})); }
+    let expect = ((keys.len() as f64 - 1.0) / keys.len() as f64 * 100.0).round() as i64;
+    let (s, r) = c.req("POST", &format!("/api/compliance/locations/{mine}/inspections"), Some(json!({"answers": answers}))).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["score"], expect);
+    let (_, loc) = c.req("GET", &format!("/api/compliance/locations/{mine}"), None).await;
+    assert_eq!(loc["location"]["score"], expect);
+    assert_eq!(loc["inspections"][0]["score"], expect);
+    // Incomplete checklist: refused.
+    let (s, _) = c.req("POST", &format!("/api/compliance/locations/{mine}/inspections"), Some(json!({"answers": {}}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // Someone without location rights can't inspect.
+    let (mut t, _) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    assert_eq!(t.req("POST", &format!("/api/compliance/locations/{mine}/inspections"), Some(json!({"answers": answers}))).await.0, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn mobile_app_signs_in_with_password_and_signs_out() {
+    let (app, _, _) = setup().await;
+    // Wrong password: refused, same message as the web.
+    let (s, _) = phone_req(&app, "POST", "/api/mobile/login", None, json!({"email": "tariro@demo.co.zw", "password": "nope"})).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let (s, r) = phone_req(&app, "POST", "/api/mobile/login", None, json!({"email": "tariro@demo.co.zw", "password": PW, "device_name": "test phone"})).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let token = r["token"].as_str().unwrap().to_string();
+    assert!(token.starts_with("app_"));
+    // The token works as a bearer session for the whole API.
+    let (s, me) = phone_req(&app, "GET", "/api/me", Some(&token), Value::Null).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(me["user"]["email"], "tariro@demo.co.zw");
+    // Signing out ends that session on the server.
+    assert_eq!(phone_req(&app, "POST", "/api/mobile/logout", Some(&token), json!({})).await.0, StatusCode::OK);
+    assert_eq!(phone_req(&app, "GET", "/api/me", Some(&token), Value::Null).await.0, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn people_add_categories_for_the_company_and_claim_with_them() {
+    let (app, _, _) = setup().await;
+    let (mut t, _) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    let (s, r) = t.req("POST", "/api/categories", Some(json!({"name": "  training  courses "}))).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["name"], "Training courses");
+    // Same name again (any case): the existing one is used.
+    let (_, r2) = t.req("POST", "/api/categories", Some(json!({"name": "TRAINING COURSES"}))).await;
+    assert_eq!(r2["added"], false);
+    // Everyone in the company sees it; "Other" stays last.
+    let (mut c, _) = Client::login(&app, "chipo@demo.co.zw", PW).await;
+    let (_, o) = c.req("GET", "/api/options", None).await;
+    let cats: Vec<String> = o["categories"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect();
+    assert!(cats.contains(&"Training courses".to_string()));
+    assert_eq!(cats.last().unwrap(), "Other");
+    // A claim can use it; an unknown category is still refused.
+    let ok = json!({"merchant": "Skills Ltd", "expense_date": "2026-01-10", "category": "Training courses", "amount": 20, "currency": "USD", "submit": false});
+    assert_eq!(c.req("POST", "/api/expenses", Some(ok)).await.0, StatusCode::OK);
+    let bad = json!({"merchant": "X", "expense_date": "2026-01-10", "category": "Made up", "amount": 20, "currency": "USD", "submit": false});
+    assert_eq!(c.req("POST", "/api/expenses", Some(bad)).await.0, StatusCode::BAD_REQUEST);
+}
+
+
+#[tokio::test]
+async fn offline_outbox_resend_does_not_duplicate() {
+    let (app, _, st) = setup().await;
+    let (mut c, _) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    let claim = json!({"merchant": "Offline Cafe", "expense_date": "2026-01-05", "category": "Meals", "amount": 12.5, "currency": "USD", "submit": false});
+    let (s1, r1) = c.req_key("POST", "/api/expenses", claim.clone(), "outbox-abc-1").await;
+    let (s2, r2) = c.req_key("POST", "/api/expenses", claim.clone(), "outbox-abc-1").await;
+    assert_eq!(s1, StatusCode::OK);
+    assert_eq!(s2, StatusCode::OK);
+    assert_eq!(r1["reference"], r2["reference"], "the resend gets the first answer");
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM expenses WHERE merchant = 'Offline Cafe'").fetch_one(&st.db).await.unwrap();
+    assert_eq!(n, 1);
+    // A new key is a new change; the same key on another endpoint is refused.
+    assert_eq!(c.req_key("POST", "/api/expenses", claim.clone(), "outbox-abc-2").await.0, StatusCode::OK);
+    assert_eq!(c.req_key("POST", "/api/requests", json!({}), "outbox-abc-1").await.0, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[tokio::test]
+async fn fuel_fill_up_records_odometer_and_receipt() {
+    let (app, _, st) = setup().await;
+    let (mut t, _) = Client::login(&app, "tariro@demo.co.zw", PW).await;
+    let (_, mine) = t.req("GET", "/api/my-vehicle", None).await;
+    let v = mine["items"].as_array().unwrap().iter().find(|v| v["registration"] == "AEZ 4512").unwrap().clone();
+    let id = v["id"].as_str().unwrap().to_string();
+    let reading = v["mileage"].as_i64().unwrap_or(0) + 350;
+    // A tiny PNG stands in for both photos.
+    let png: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+    let multipart = |with_receipt: bool| {
+        let b = "XyZboundary";
+        let mut body = Vec::new();
+        for (k, val) in [("reading", reading.to_string()), ("litres", "40".into()), ("amount", "62.50".into()), ("currency", "USD".into())] {
+            body.extend(format!("--{b}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{val}\r\n").as_bytes());
+        }
+        let files: &[&str] = if with_receipt { &["odometer", "receipt"] } else { &["odometer"] };
+        for name in files {
+            body.extend(format!("--{b}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{name}.png\"\r\nContent-Type: image/png\r\n\r\n").as_bytes());
+            body.extend(png);
+            body.extend(b"\r\n");
+        }
+        body.extend(format!("--{b}--\r\n").as_bytes());
+        Request::builder().method("POST").uri(format!("/api/my-vehicle/{id}/fuel"))
+            .header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={b}"))
+            .header(header::COOKIE, t.cookie.clone().unwrap()).body(Body::from(body)).unwrap()
+    };
+    // The fuel receipt is required.
+    let res = app.clone().oneshot(multipart(false)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = app.clone().oneshot(multipart(true)).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    // The odometer is updated, the fill-up is listed, and the receipt is in the driver's Receipts.
+    let (_, fuel) = t.req("GET", &format!("/api/my-vehicle/{id}/fuel"), None).await;
+    assert_eq!(fuel["items"][0]["reading"], json!(reading));
+    assert_eq!(fuel["items"][0]["litres"], json!(40.0));
+    let mileage: i64 = sqlx::query_scalar("SELECT mileage FROM vehicles WHERE id = ?").bind(&id).fetch_one(&st.db).await.unwrap();
+    assert_eq!(mileage, reading);
+    let (_, receipts) = t.req("GET", "/api/receipts", None).await;
+    assert_eq!(receipts["items"].as_array().unwrap().len(), 1);
+    // Uploaded from a browser (no app header): marked as web.
+    assert_eq!(receipts["items"][0]["source"], "web");
+
+    // A receipt on a submitted claim can't be deleted; a draft one can (the fill-up stays).
+    let rid = receipts["items"][0]["id"].as_str().unwrap().to_string();
+    sqlx::query("INSERT INTO expenses (id, tenant_id, user_id, reference, merchant, expense_date, category, amount, currency, status, receipt_id, created_at, updated_at)
+                 SELECT 'exp-del-test', tenant_id, user_id, 'EXP-DEL', 'Fuel', '2026-11-26', 'Fuel', 6250, 'USD', 'Submitted', id, created_at, created_at FROM receipts WHERE id = ?")
+        .bind(&rid).execute(&st.db).await.unwrap();
+    let (s, _) = t.req("DELETE", &format!("/api/receipts/{rid}"), None).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    sqlx::query("UPDATE expenses SET status = 'Draft' WHERE id = 'exp-del-test'").execute(&st.db).await.unwrap();
+    let (s, _) = t.req("DELETE", &format!("/api/receipts/{rid}"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, receipts) = t.req("GET", "/api/receipts", None).await;
+    assert_eq!(receipts["items"].as_array().unwrap().len(), 0);
+    let (_, fuel) = t.req("GET", &format!("/api/my-vehicle/{id}/fuel"), None).await;
+    assert_eq!(fuel["items"].as_array().unwrap().len(), 1);
+    // Someone else's receipt is never found.
+    let (s, _) = t.req("DELETE", "/api/receipts/not-mine", None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn company_admins_dont_see_super_admin_changes() {
+    let (app, _console, st) = setup().await;
+    let (mut adm, _) = Client::login(&app, "admin@demo.co.zw", PW).await;
+    let (_, me) = adm.req("GET", "/api/me", None).await;
+    let tenant = me["user"]["tenant_id"].as_str().map(String::from)
+        .unwrap_or(sqlx::query_scalar::<_, String>("SELECT tenant_id FROM users WHERE email = 'admin@demo.co.zw'").fetch_one(&st.db).await.unwrap());
+    let uid: String = sqlx::query_scalar("SELECT id FROM users WHERE email = 'admin@demo.co.zw'").fetch_one(&st.db).await.unwrap();
+    // A Super Admin change about this company and this admin, and a change the company made itself.
+    crate::infra::audit::log(&st.db, Some(&tenant), "platform", Some("op-1"), Some("operator@coreops.local"), "tenant.admin_temporary_password_set", Some(&uid), None).await;
+    crate::infra::audit::log(&st.db, Some(&tenant), "user", Some(&uid), Some("admin@demo.co.zw"), "group.updated", Some("admin@demo.co.zw"), None).await;
+
+    let (s, log) = adm.req("GET", "/api/admin/audit", None).await;
+    assert_eq!(s, StatusCode::OK);
+    let text = log.to_string();
+    assert!(text.contains("group.updated"), "the company's own changes are listed");
+    assert!(!text.contains("tenant.admin_temporary_password_set") && !text.contains("operator@coreops.local"), "Super Admin changes are not");
+    let (_, sum) = adm.req("GET", "/api/admin/summary", None).await;
+    assert!(!sum.to_string().contains("operator@coreops.local"));
+    let (_, user) = adm.req("GET", &format!("/api/admin/users/{uid}"), None).await;
+    assert!(!user.to_string().contains("tenant.admin_temporary_password_set"));
+    // The platform's own log still has it.
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE actor_type = 'platform' AND tenant_id = ?").bind(&tenant).fetch_one(&st.db).await.unwrap();
+    assert!(n >= 1);
+}
+
+#[tokio::test]
+async fn users_are_deleted_only_with_the_code_shown_on_screen() {
+    let (app, _console, st) = setup().await;
+    let (mut adm, _) = Client::login(&app, "admin@demo.co.zw", PW).await;
+    let id = |e: &'static str| { let st = st.clone(); async move { sqlx::query_scalar::<_, String>("SELECT id FROM users WHERE email = ?").bind(e).fetch_one(&st.db).await.unwrap() } };
+    let me = id("admin@demo.co.zw").await;
+    let chipo = id("chipo@demo.co.zw").await;
+    let it = id("it@demo.co.zw").await;
+
+    // Not yourself.
+    let (s, _) = adm.req("POST", "/api/admin/users/delete/start", Some(json!({"ids": [me]}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // Two at once: a code comes back; a wrong code deletes nothing.
+    let (s, start) = adm.req("POST", "/api/admin/users/delete/start", Some(json!({"ids": [chipo, it]}))).await;
+    assert_eq!(s, StatusCode::OK, "{start}");
+    assert_eq!(start["count"], 2);
+    let code = start["code"].as_str().unwrap().to_string();
+    assert_eq!(code.len(), 6);
+    let token = start["token"].as_str().unwrap().to_string();
+    let (s, _) = adm.req("POST", "/api/admin/users/delete", Some(json!({"token": token, "code": "WRONG1"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE id IN (?, ?) AND status <> 'deleted'").bind(&chipo).bind(&it).fetch_one(&st.db).await.unwrap();
+    assert_eq!(n, 2);
+    // The right code (any case) deletes both.
+    let (s, done) = adm.req("POST", "/api/admin/users/delete", Some(json!({"token": token, "code": code.to_lowercase()}))).await;
+    assert_eq!(s, StatusCode::OK, "{done}");
+    assert_eq!(done["deleted"], 2);
+    // Gone from the list, can't sign in, and the code can't be used twice.
+    let (_, list) = adm.req("GET", "/api/admin/users", None).await;
+    assert!(!list.to_string().contains("chipo@demo.co.zw"));
+    let (_, st2) = Client::login(&app, "chipo@demo.co.zw", PW).await;
+    assert_ne!(st2, StatusCode::OK);
+    let (s, _) = adm.req("POST", "/api/admin/users/delete", Some(json!({"token": token, "code": code}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // History stays readable: a deleted user with records is kept as "(deleted)", others are removed.
+    let left: Vec<(String,)> = sqlx::query_as("SELECT name FROM users WHERE id IN (?, ?)").bind(&chipo).bind(&it).fetch_all(&st.db).await.unwrap();
+    assert!(left.iter().all(|(n,)| n.ends_with("(deleted)")));
+    // The last active Company Admin can't be deleted (the platform can only target admins).
+    let admins: Vec<String> = sqlx::query_scalar("SELECT id FROM users WHERE role = 'company_admin' AND status = 'active' AND tenant_id = (SELECT tenant_id FROM users WHERE id = ?) AND id <> ?")
+        .bind(&me).bind(&me).fetch_all(&st.db).await.unwrap();
+    if !admins.is_empty() {
+        let (s, _) = adm.req("POST", "/api/admin/users/delete/start", Some(json!({"ids": admins}))).await;
+        assert_eq!(s, StatusCode::OK, "other admins can go while you stay");
+    }
+}
+
+#[tokio::test]
+async fn first_sign_in_asks_for_a_department_and_gives_its_groups() {
+    let (app, _console, st) = setup().await;
+    let (mut adm, _) = Client::login(&app, "admin@demo.co.zw", PW).await;
+    let (_, depts) = adm.req("GET", "/api/admin/departments", None).await;
+    let dept = depts["items"][0]["id"].as_str().unwrap().to_string();
+    let (_, groups) = adm.req("GET", "/api/admin/groups", None).await;
+    let group = groups["items"].as_array().unwrap().iter().find(|g| g["is_guest"] != json!(true) && g["is_guest"] != json!(1)).unwrap()["id"].as_str().unwrap().to_string();
+    let (s, _) = adm.req("PUT", &format!("/api/admin/departments/{dept}/settings"), Some(json!({"self_select": true, "group_ids": [group]}))).await;
+    assert_eq!(s, StatusCode::OK);
+    // A new person without a department.
+    sqlx::query("UPDATE users SET department_id = NULL WHERE email = 'chipo@demo.co.zw'").execute(&st.db).await.unwrap();
+    sqlx::query("DELETE FROM group_members WHERE user_id = (SELECT id FROM users WHERE email = 'chipo@demo.co.zw')").execute(&st.db).await.unwrap();
+    let (mut c, _) = Client::login(&app, "chipo@demo.co.zw", PW).await;
+    let (_, me) = c.req("GET", "/api/me", None).await;
+    assert_eq!(me["needs_department"], true);
+    let (s, _) = c.req("POST", "/api/me/department", Some(json!({"department_id": "nope"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    let (s, _) = c.req("POST", "/api/me/department", Some(json!({"department_id": dept}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, me) = c.req("GET", "/api/me", None).await;
+    assert_eq!(me["needs_department"], false);
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM group_members WHERE group_id = ? AND user_id = (SELECT id FROM users WHERE email = 'chipo@demo.co.zw')").bind(&group).fetch_one(&st.db).await.unwrap();
+    assert_eq!(n, 1, "the department's group was given");
+    // Only once: afterwards only an admin can change it.
+    let (s, _) = c.req("POST", "/api/me/department", Some(json!({"department_id": dept}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn company_wifi_is_recognised_and_runs_once_a_day() {
+    let (app, _console, _st) = setup().await;
+    let (mut adm, _) = Client::login(&app, "admin@demo.co.zw", PW).await;
+    let (s, _) = adm.req("POST", "/api/admin/wifi", Some(json!({"ssid": "CoreOps-HQ", "label": "Head office", "auto_lunch": true}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, list) = adm.req("GET", "/api/admin/wifi", None).await;
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    let (mut c, _) = Client::login(&app, "chipo@demo.co.zw", PW).await;
+    let (s, r) = c.req("POST", "/api/wifi/here", Some(json!({"ssid": "Cafe Free WiFi"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(r["company"], false);
+    let (_, r) = c.req("POST", "/api/wifi/here", Some(json!({"ssid": "\"CoreOps-HQ\""}))).await;
+    assert_eq!(r["company"], true);
+    assert_eq!(r["name"], "Head office");
+    // Second time today: nothing runs again.
+    let (_, r2) = c.req("POST", "/api/wifi/here", Some(json!({"ssid": "CoreOps-HQ"}))).await;
+    assert!(r2["done"].as_array().unwrap().is_empty());
+    // Employees can't change the list.
+    let (s, _) = c.req("POST", "/api/admin/wifi", Some(json!({"ssid": "X"}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn finance_decision_is_all_or_nothing_and_its_events_go_through_the_outbox() {
+    let (app, _console, st) = setup().await;
+    let (mut fin, _) = Client::login(&app, "finance@demo.co.zw", PW).await;
+    let pending: (String, String) = sqlx::query_as("SELECT e.id, e.user_id FROM expenses e JOIN users u ON u.id = e.user_id WHERE e.status = 'Pending approval' AND u.email <> 'finance@demo.co.zw' AND e.exception_reason IS NULL LIMIT 1")
+        .fetch_one(&st.db).await.unwrap();
+    let (eid, owner) = pending;
+    let before: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM event_outbox").fetch_one(&st.db).await.unwrap();
+    let (s, r) = fin.req("POST", &format!("/api/finance/expenses/{eid}/decision"), Some(json!({"decision": "approve"}))).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    // Everything that belongs to the decision is there: payment, notification, outbox events.
+    let pay: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE source_id = ?").bind(&eid).fetch_one(&st.db).await.unwrap();
+    assert_eq!(pay, 1);
+    let note: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM notifications WHERE user_id = ? AND kind = 'expense.approved'").bind(&owner).fetch_one(&st.db).await.unwrap();
+    assert_eq!(note, 1);
+    let after: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM event_outbox").fetch_one(&st.db).await.unwrap();
+    assert_eq!(after - before, 3, "live updates written with the change");
+    // Deciding again is refused (the status guard), and nothing is doubled.
+    let (s, _) = fin.req("POST", &format!("/api/finance/expenses/{eid}/decision"), Some(json!({"decision": "reject", "note": "x"}))).await;
+    assert_ne!(s, StatusCode::OK);
+    let pay: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM payments WHERE source_id = ?").bind(&eid).fetch_one(&st.db).await.unwrap();
+    assert_eq!(pay, 1);
+    // The dispatcher delivers what's due.
+    let n = crate::infra::outbox::dispatch_due(&st).await.unwrap();
+    assert!(n >= 3);
+    let waiting: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM event_outbox WHERE status = 'pending'").fetch_one(&st.db).await.unwrap();
+    assert_eq!(waiting, 0);
+}

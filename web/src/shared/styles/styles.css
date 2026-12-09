@@ -1,0 +1,529 @@
+@import '@fontsource-variable/inter';
+@import '@fontsource/poppins/400.css';
+@import '@fontsource/poppins/500.css';
+@import '@fontsource/poppins/600.css';
+@import '@fontsource/poppins/700.css';
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Design: black and white (same on the web, the desktop app and the phone). Light mode is white
+   with black text and black buttons; dark mode is black with white text and white buttons.
+   Colour is kept only for status (green done, amber waiting, red refused).
+   Colours are RGB channel variables used by every Tailwind colour (tailwind.config.cjs);
+   <html data-theme> picks the set. */
+:root, :root[data-theme='light'] {
+  color-scheme: light;
+  --backdrop: linear-gradient(180deg, #FFFFFF 0%, #FAFAFA 55%, #F2F2F2 100%);
+  --glass: 255 255 255;         --glass-a: .92;   --glass-edge: rgba(0, 0, 0, .09);        --glass-hi: rgba(255, 255, 255, .95);
+  --c-page: 250 250 250;        --c-frame: 255 255 255;     --c-bg: 245 245 245;       --c-surface: 255 255 255;   --c-muted: 243 243 243;
+  --c-ink-strong: 10 10 10;     --c-ink: 23 23 23;          --c-ink-body: 64 64 64;    --c-ink-2: 102 102 102;     --c-ink-3: 145 145 145;  --c-ink-4: 190 190 190;
+  --c-line: 229 229 229;
+  /* Black is the accent (buttons, links, the selected item). */
+  --c-primary: 17 17 17;        --c-primary-deep: 0 0 0;    --c-primary-navy: 0 0 0;   --c-primary-medium: 64 64 64; --c-primary-light: 115 115 115;
+  --c-primary-pale: 212 212 212; --c-primary-tint: 238 238 238; --c-on-primary: 255 255 255; --c-feature: 17 17 17;
+  /* Charts: a black-to-grey ramp (darkest first). */
+  --c-chart-1: 17 17 17;        --c-chart-2: 70 70 70;      --c-chart-3: 120 120 120;  --c-chart-4: 165 165 165;  --c-chart-5: 205 205 205;
+  --c-secondary: 102 102 102;   --c-secondary-tint: 238 238 238; --c-secondary-ink: 17 17 17;
+  --c-coral: 102 102 102;       --c-coral-tint: 238 238 238;
+  --c-violet: 115 115 115;      --c-violet-tint: 238 238 238;
+  --c-cyan: 102 102 102;        --c-cyan-tint: 238 238 238;
+  --c-night: 10 10 10;          --c-night-2: 26 26 26;      --c-night-line: 45 45 45;  --c-night-ink: 245 245 245; --c-night-dim: 160 160 160;
+  --c-success: 46 158 106;      --c-success-bg: 223 244 233; --c-success-ink: 26 120 78;
+  --c-warning: 201 138 27;      --c-warning-bg: 251 242 222; --c-warning-ink: 140 96 14;
+  --c-error: 229 72 77;         --c-error-bg: 253 234 235;  --c-error-ink: 176 44 50;
+  --shadow-lift: 0 14px 34px -16px rgba(0, 0, 0, .16);
+  --shadow-pop: 0 18px 44px -14px rgba(0, 0, 0, .2);
+  --shadow-float: 0 24px 54px -18px rgba(0, 0, 0, .28);
+  --chart-grid: 0 0 0 / .07;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --backdrop: linear-gradient(180deg, #000000 0%, #050505 55%, #0B0B0B 100%);
+  --glass: 20 20 20;            --glass-a: .88;   --glass-edge: rgba(255, 255, 255, .12); --glass-hi: rgba(255, 255, 255, .05);
+  --c-page: 0 0 0;              --c-frame: 10 10 10;        --c-bg: 16 16 16;          --c-surface: 20 20 20;      --c-muted: 30 30 30;
+  --c-ink-strong: 255 255 255;  --c-ink: 240 240 240;       --c-ink-body: 205 205 205; --c-ink-2: 160 160 160;     --c-ink-3: 120 120 120;  --c-ink-4: 85 85 85;
+  --c-line: 42 42 42;
+  /* White is the accent in dark mode; text on it is black. */
+  --c-primary: 245 245 245;     --c-primary-deep: 255 255 255; --c-primary-navy: 0 0 0; --c-primary-medium: 200 200 200; --c-primary-light: 150 150 150;
+  --c-primary-pale: 60 60 60;   --c-primary-tint: 38 38 38;  --c-on-primary: 0 0 0;   --c-feature: 245 245 245;
+  --c-chart-1: 245 245 245;     --c-chart-2: 190 190 190;   --c-chart-3: 140 140 140;  --c-chart-4: 95 95 95;     --c-chart-5: 60 60 60;
+  --c-secondary: 170 170 170;   --c-secondary-tint: 38 38 38; --c-secondary-ink: 240 240 240;
+  --c-coral: 170 170 170;       --c-coral-tint: 38 38 38;
+  --c-violet: 170 170 170;      --c-violet-tint: 38 38 38;
+  --c-cyan: 170 170 170;        --c-cyan-tint: 38 38 38;
+  --c-night: 0 0 0;             --c-night-2: 20 20 20;      --c-night-line: 42 42 42;  --c-night-ink: 245 245 245; --c-night-dim: 160 160 160;
+  --c-success: 74 222 128;      --c-success-bg: 18 40 28;   --c-success-ink: 74 222 128;
+  --c-warning: 246 193 119;     --c-warning-bg: 48 38 20;   --c-warning-ink: 246 193 119;
+  --c-error: 248 113 113;       --c-error-bg: 52 24 26;     --c-error-ink: 248 113 113;
+  --shadow-lift: 0 14px 34px -16px rgba(0, 0, 0, .7);
+  --shadow-pop: 0 18px 44px -14px rgba(0, 0, 0, .75);
+  --shadow-float: 0 24px 54px -18px rgba(0, 0, 0, .85);
+  --chart-grid: 255 255 255 / .08;
+}
+
+@layer base {
+  html { font-feature-settings: 'cv11', 'ss01'; -webkit-font-smoothing: antialiased; }
+  body { @apply bg-page text-ink-body text-sm; }
+  :focus-visible { outline: 2px solid rgb(var(--c-primary)); outline-offset: 2px; border-radius: 8px; }
+  h1, h2, h3 { text-wrap: balance; @apply font-display text-ink-strong; }
+  .tabular { font-variant-numeric: tabular-nums; }
+  ::selection { background: rgb(var(--c-primary) / .3); }
+}
+
+@layer components {
+  .card { @apply bg-surface rounded-card; }
+  .input { @apply h-11 w-full rounded-xl border border-transparent bg-muted px-4 text-sm text-ink placeholder:text-ink-4 transition-colors focus:border-primary-light focus:bg-surface focus:outline-none focus:ring-2 focus:ring-primary/20 disabled:opacity-60; }
+  .input[aria-invalid='true'] { @apply border-error bg-error-bg/50 focus:ring-error/20; }
+  .label { @apply mb-1.5 block text-[13px] text-ink-body; }
+  /* Pill buttons, as in the reference ("Deposit" / "Transfer"). */
+  .btn { @apply inline-flex h-11 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-xl px-5 text-sm transition duration-150 disabled:cursor-not-allowed disabled:opacity-50; }
+  .btn-primary { @apply btn bg-primary text-on-primary hover:bg-primary-deep; }
+  .btn-secondary { @apply btn bg-primary-tint text-ink-strong hover:bg-primary-pale; }
+  .btn-ghost { @apply btn text-ink-2 hover:bg-muted hover:text-ink; }
+  .btn-danger { @apply btn bg-error text-white hover:bg-error-ink; }
+  .btn-sm { @apply h-9 px-3.5 text-[13px]; }
+  .link { @apply cursor-pointer text-ink-strong underline decoration-ink-4 underline-offset-2 hover:decoration-ink-strong; }
+  .panel { @apply rounded-2xl bg-surface/95 text-ink shadow-lift backdrop-blur; }
+  .seg { @apply inline-flex rounded-xl bg-surface p-1; }
+  .seg > button { @apply cursor-pointer rounded-lg px-3.5 py-1.5 text-[13px] text-ink-2 transition-colors hover:text-ink; }
+  .seg > button[aria-checked='true'], .seg > button[aria-selected='true'] { @apply bg-primary-tint text-ink-strong; }
+  .chip { @apply inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full; }
+  .delta { @apply inline-flex items-center gap-0.5 text-xs; }
+  .figure { @apply font-display font-semibold text-ink-strong; }
+}
+
+/* Pages written for a white canvas: in dark mode, white panels become cards and white hovers
+   become a lighter charcoal (text-white on coloured buttons stays white). */
+:root[data-theme='dark'] .bg-white { background-color: rgb(var(--c-surface)); }
+/* only near-opaque white panels (bg-white/70…/95); faint white overlays on coloured cards stay. */
+:root[data-theme='dark'] :is([class*='bg-white/7'], [class*='bg-white/8'], [class*='bg-white/9']) { background-color: rgb(var(--c-surface) / .85); }
+:root[data-theme='dark'] [class~='hover:bg-white']:hover, :root[data-theme='dark'] [class~='focus:bg-white']:focus { background-color: rgb(var(--c-muted)); }
+:root[data-theme='dark'] .border-white, :root[data-theme='dark'] .ring-white { border-color: rgb(var(--c-surface)); --tw-ring-color: rgb(var(--c-surface)); }
+:root[data-theme='dark'] img { color-scheme: normal; }
+
+/* OpenStreetMap re-coloured to match the Vantora map style when Google Maps isn't configured. */
+.co-tiles-light { filter: grayscale(1) brightness(1.08) contrast(.85); opacity: .75; }
+/* Dark theme: the same tiles inverted to a charcoal map. */
+:root[data-theme='dark'] .co-tiles-light { filter: grayscale(1) invert(1) brightness(.85) contrast(.9); opacity: .9; }
+:root[data-theme='dark'] .co-town { color: #D4D4DC; text-shadow: 0 0 3px #000, 0 0 3px #000; }
+.co-town { transform: translate(-50%, -50%); white-space: nowrap; font-size: 11px; font-weight: 500; pointer-events: none;
+  color: #374151; text-shadow: 0 0 3px #fff, 0 0 3px #fff; display: flex; align-items: center; gap: 4px; }
+.co-town::before { content: ''; display: block; flex: 0 0 4px; width: 4px; height: 4px; border-radius: 9999px; background: #6B7280; }
+/* Dark callout with a pointer (Cyclops map tooltips). */
+.co-callout { position: absolute; left: 0; top: 0; width: max-content; transform: translate(-50%, calc(-100% - 10px)); background: rgb(var(--c-primary-navy)); color: rgb(var(--c-on-primary) / 1); color: #fff; border-radius: 8px; padding: 5px 9px; white-space: nowrap;
+  box-shadow: 0 6px 16px -4px rgba(16,24,40,.4); pointer-events: none; line-height: 1.2; }
+.co-callout::after { content: ''; position: absolute; left: 50%; bottom: -5px; width: 10px; height: 10px; background: rgb(var(--c-primary-navy)); transform: translateX(-50%) rotate(45deg); border-radius: 2px; }
+.co-callout b { display: block; font-size: 12px; font-weight: 700; }
+.co-callout span { display: block; font-size: 10px; color: #D1D5DB; }
+.co-dot { width: 12px; height: 12px; border-radius: 9999px; border: 2.5px solid #fff; transform: translate(-50%, -50%); box-shadow: 0 1px 4px rgba(16,24,40,.35); cursor: pointer; }
+.co-html-marker { position: absolute; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
+
+.leaflet-container { font-family: inherit; }
+.co-marker { display: flex; align-items: center; justify-content: center; border-radius: 9999px; border: 2px solid white; box-shadow: 0 1px 4px rgba(15,23,42,.35); color: white; }
+.co-marker.selected { box-shadow: 0 0 0 4px rgb(var(--c-primary)), 0 1px 4px rgba(15,23,42,.35); }
+
+/* Onboarding slide change: fade and rise. */
+@keyframes co-fade-in { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.co-fade { animation: co-fade-in .6s ease-out both; }
+
+/* Diagonal hatch (Phinova light series / progress remainder). */
+.hatch { background-color: rgb(var(--c-primary-pale)); background-image: repeating-linear-gradient(135deg, rgb(var(--c-primary-light)) 0 2px, transparent 2px 6px); }
+
+/* ------------------------------------------------------------------ motion
+   Every animation below is switched off by the prefers-reduced-motion rule above. */
+@keyframes co-rise-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+@keyframes co-pop-in { from { opacity: 0; transform: scale(.4); } to { opacity: 1; transform: none; } }
+@keyframes co-draw-in { from { stroke-dashoffset: 1; } }
+@keyframes co-gauge-in { from { stroke-dasharray: 0 400; } }
+@keyframes co-grow-in { from { width: 0; } }
+@keyframes co-fade-only { from { opacity: 0; } }
+@keyframes co-shimmer { from { background-position: -200% 0; } to { background-position: 200% 0; } }
+
+/* Page entrance (route change) and staggered children. */
+.co-page { animation: co-rise-in .45s cubic-bezier(.2,.7,.2,1) both; }
+.co-rise { animation: co-rise-in .5s cubic-bezier(.2,.7,.2,1) both; }
+.co-stagger > * { animation: co-rise-in .5s cubic-bezier(.2,.7,.2,1) both; }
+.co-stagger > *:nth-child(2) { animation-delay: .06s; } .co-stagger > *:nth-child(3) { animation-delay: .12s; }
+.co-stagger > *:nth-child(4) { animation-delay: .18s; } .co-stagger > *:nth-child(5) { animation-delay: .24s; }
+.co-stagger > *:nth-child(6) { animation-delay: .3s; }
+
+/* Charts: sparkline draws itself, area and dots follow; gauge and bars fill. */
+.co-draw { stroke-dasharray: 1; stroke-dashoffset: 0; animation: co-draw-in 1.1s cubic-bezier(.4,0,.2,1) both; }
+.co-fade-slow { animation: co-fade-only 1.2s ease-out .3s both; }
+.co-pop { transform-box: fill-box; transform-origin: center; animation: co-pop-in .4s cubic-bezier(.2,.9,.3,1.4) both; }
+.co-gauge { animation: co-gauge-in 1.3s cubic-bezier(.4,0,.2,1) .15s both; }
+.co-grow { animation: co-grow-in 1s cubic-bezier(.4,0,.2,1) .2s both; }
+
+/* Cards lift slightly on hover; buttons press. */
+.co-lift { transition: transform .2s ease, box-shadow .2s ease, background-color .2s ease; }
+.co-lift:hover { transform: translateY(-2px); box-shadow: var(--shadow-lift); }
+.card { transition: box-shadow .2s ease; }
+.btn:active, .btn-primary:active, .btn-secondary:active { transform: scale(.98); }
+
+/* Skeletons shimmer instead of pulsing. */
+.co-skeleton { background: linear-gradient(90deg, rgb(var(--c-muted)) 25%, rgb(var(--c-bg)) 37%, rgb(var(--c-muted)) 63%); background-size: 400% 100%; animation: co-shimmer 1.4s ease infinite; }
+
+/* Sidebar highlighter: one pill that slides to the current page. */
+.co-nav-highlight { transition: transform .35s cubic-bezier(.3,.8,.3,1), height .35s cubic-bezier(.3,.8,.3,1), opacity .2s ease; }
+/* Feature-card shape floats gently. */
+@keyframes co-float-y { 0%, 100% { transform: translateY(0) rotate(0deg); } 50% { transform: translateY(-8px) rotate(4deg); } }
+.co-float { animation: co-float-y 6s ease-in-out infinite; }
+
+/* Receipt review: gallery slides to the next / previous receipt; "reviewing now" dot pulses. */
+@keyframes co-slide-next { from { opacity: 0; transform: translateX(48px); } to { opacity: 1; transform: none; } }
+@keyframes co-slide-prev { from { opacity: 0; transform: translateX(-48px); } to { opacity: 1; transform: none; } }
+@keyframes co-live { 0% { box-shadow: 0 0 0 0 rgba(138,108,246,.5); } 70% { box-shadow: 0 0 0 7px rgba(138,108,246,0); } 100% { box-shadow: 0 0 0 0 rgba(138,108,246,0); } }
+@keyframes co-live-amber { 0% { box-shadow: 0 0 0 0 rgba(224,151,32,.5); } 70% { box-shadow: 0 0 0 7px rgba(224,151,32,0); } 100% { box-shadow: 0 0 0 0 rgba(224,151,32,0); } }
+.co-slide-next { animation: co-slide-next .35s cubic-bezier(.2,.7,.2,1) both; }
+.co-slide-prev { animation: co-slide-prev .35s cubic-bezier(.2,.7,.2,1) both; }
+.co-live { animation: co-live 1.6s ease-out infinite; }
+.co-live-amber { animation: co-live-amber 1.6s ease-out infinite; }
+@media (prefers-reduced-motion: reduce) { .co-slide-next, .co-slide-prev, .co-live, .co-live-amber { animation: none; } }
+
+/* Theme switch: a soft cross-fade of the whole page (View Transitions), or colours easing over. */
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .5s; animation-timing-function: cubic-bezier(.4, 0, .2, 1); mix-blend-mode: normal; }
+.co-theme-anim, .co-theme-anim * { transition: background-color .45s ease, border-color .45s ease, color .35s ease, fill .35s ease, box-shadow .45s ease !important; }
+/* Leaflet controls on dark. */
+:root[data-theme='dark'] .leaflet-bar a, :root[data-theme='dark'] .leaflet-control-attribution { background: rgb(var(--c-surface)); color: rgb(var(--c-ink-body)); border-color: rgb(var(--c-line)); }
+
+/* Head of department: gold gradient ring with a soft glow (pulses gently unless motion is reduced). */
+@keyframes co-head-glow { 0%, 100% { box-shadow: 0 0 10px 1px rgba(246,193,119,.45); } 50% { box-shadow: 0 0 16px 3px rgba(246,193,119,.7); } }
+.co-head-ring { background: conic-gradient(from 210deg, #F6C177, #FDE68A, #E0A030, #F6C177); animation: co-head-glow 3.2s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) { .co-head-ring { animation: none; box-shadow: 0 0 12px 2px rgba(246,193,119,.55); } }
+
+/* Settings → Appearance → Reduce motion (same as the system setting). */
+.co-reduce-motion *, .co-reduce-motion *::before, .co-reduce-motion *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+
+/* Form dropdowns: the app's own chevron instead of the browser arrow (the list follows the theme). */
+select.input { appearance: none; -webkit-appearance: none; padding-right: 2.5rem; cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%238A8A9E' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 0.9rem center; background-size: 1rem; }
+select.input option { background-color: rgb(var(--c-surface)); color: rgb(var(--c-ink)); }
+/* The app's own pickers (Select, DateInput, TimeInput) share the field look. */
+.input.co-picker { padding-right: .85rem; }
+.input.co-picker:focus-visible, .input.co-picker-open { border-color: rgb(var(--c-primary-light)); background: rgb(var(--c-surface)); outline: none; box-shadow: 0 0 0 2px rgb(var(--c-primary) / .2); }
+.input.co-picker[aria-invalid='true'] { border-color: rgb(var(--c-error)); }
+
+/* Buttons, tabs, filter pills and fields: rectangles with curved corners, not full capsules.
+   Things that must stay round (avatars, colour swatches, switches) are spans or opt out with .co-round. */
+:is(button, a, input, select, label).rounded-full:not(.co-round):not([role='switch']) { border-radius: 0.75rem; }
+
+/* Vantora logo loader: the angular O turns, the tile breathes. */
+.co-logo-o { transform-box: fill-box; transform-origin: center; animation: co-o-spin 1.1s cubic-bezier(.45,.05,.55,.95) infinite; }
+.co-logo-pulse { background: rgb(var(--c-primary) / .35); animation: co-pulse 1.6s ease-out infinite; }
+@keyframes co-o-spin { from { transform: rotate(0) } to { transform: rotate(360deg) } }
+@keyframes co-pulse { 0% { transform: scale(1); opacity: .8 } 100% { transform: scale(1.6); opacity: 0 } }
+@media (prefers-reduced-motion: reduce) { .co-logo-o, .co-logo-pulse { animation-duration: 3s } }
+
+/* Black and white: "primary" is black in light mode and white in dark mode, so anything placed on it
+   (buttons, badges, counters, tooltips) uses the matching text colour — including faded white text
+   (text-white/60 …) and icons. Applies everywhere, now and for new screens. */
+:is(.bg-primary, .bg-primary-deep, .bg-primary-medium):is(.text-white, [class*="text-white/"]),
+:is(.bg-primary, .bg-primary-deep, .bg-primary-medium) :is(.text-white, [class*="text-white/"]) { color: rgb(var(--c-on-primary)); }
+:is(.bg-primary, .bg-primary-deep, .bg-primary-medium) [class*="text-white/"] { color: rgb(var(--c-on-primary) / .65); }
+:is(.bg-primary, .bg-primary-deep, .bg-primary-medium) :is([class*="border-white/"], [class*="bg-white/"]) { border-color: rgb(var(--c-on-primary) / .2); }
+/* Inline-styled surfaces painted with the accent colour (data-accent). */
+[data-accent] { color: rgb(var(--c-on-primary)); }
+[data-accent] :is(.text-white, [class*="text-white/"]) { color: rgb(var(--c-on-primary) / .7); }
+
+/* ---------------------------------------------------------------- Booths & Branches map (MapLibre) */
+.co-locmap .co-icon-btn { display: inline-flex; height: 32px; width: 32px; align-items: center; justify-content: center; border-radius: 10px; color: rgb(var(--c-ink-body)); cursor: pointer; transition: background .15s; }
+.co-locmap .co-icon-btn:hover { background: rgb(var(--c-muted)); color: rgb(var(--c-ink-strong)); }
+.co-locmap .co-mini-select { appearance: none; height: 32px; min-width: 104px; border-radius: 10px; border: 1px solid rgb(var(--c-line)); background: rgb(var(--c-muted)); padding: 0 26px 0 10px; font-size: 12px; color: rgb(var(--c-ink-strong)); cursor: pointer; }
+.co-locmap .co-mini-btn { display: inline-flex; height: 32px; align-items: center; gap: 6px; border-radius: 10px; border: 1px solid rgb(var(--c-line)); background: rgb(var(--c-muted)); padding: 0 10px; font-size: 12px; color: rgb(var(--c-ink-strong)); cursor: pointer; }
+.co-locmap .co-mini-btn:hover, .co-locmap .co-mini-select:hover { border-color: rgb(var(--c-ink-3)); }
+/* Markers: round logo + score chip underneath. */
+.co-pin { display: flex; flex-direction: column; align-items: center; gap: 4px; background: none; border: 0; padding: 0; cursor: pointer; transform: translateY(-18px); }
+.co-pin-logo { display: flex; height: 36px; width: 36px; align-items: center; justify-content: center; border-radius: 9999px; background: #fff; box-shadow: 0 2px 8px rgba(0,0,0,.45); transition: transform .15s; }
+.co-pin-chip { display: inline-flex; align-items: center; gap: 3px; border-radius: 6px; padding: 2px 6px; font-size: 10px; font-weight: 600; line-height: 1.3;
+  background: rgb(var(--c-surface)); color: rgb(var(--c-ink-strong)); border: 1px solid rgb(var(--c-line)); box-shadow: 0 1px 4px rgba(0,0,0,.35); }
+.co-pin:hover .co-pin-logo, .co-pin.is-selected .co-pin-logo { transform: scale(1.12); }
+.co-pin.is-selected .co-pin-logo { box-shadow: 0 0 0 3px #FFFFFF, 0 2px 10px rgba(0,0,0,.5); }
+.co-pin:focus-visible { outline: none; } .co-pin:focus-visible .co-pin-logo { box-shadow: 0 0 0 3px rgb(var(--c-ink-strong)); }
+.co-me { display: block; height: 16px; width: 16px; border-radius: 9999px; background: #FFFFFF; border: 3px solid #fff; box-shadow: 0 0 0 6px rgba(94,230,176,.25); }
+/* Detail card: dark in both themes, like the reference. */
+.co-loccard { background: rgba(24, 24, 27, .97); backdrop-filter: blur(6px); }
+.co-loccard .co-chip { display: inline-flex; align-items: center; justify-content: center; gap: 4px; border-radius: 8px; border: 1px solid rgba(255,255,255,.12); padding: 5px 4px; color: rgba(255,255,255,.85); white-space: nowrap; }
+.co-locmap .maplibregl-ctrl-group { border-radius: 12px; overflow: hidden; background: rgb(var(--c-surface)); box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+.co-locmap .maplibregl-ctrl-group button { width: 34px; height: 34px; }
+:root[data-theme='dark'] .co-locmap .maplibregl-ctrl-group button .maplibregl-ctrl-icon { filter: invert(1); }
+.co-locmap .maplibregl-ctrl-attrib { background: rgb(var(--c-surface) / .85); color: rgb(var(--c-ink-3)); font-size: 10px; }
+.co-locmap .maplibregl-ctrl-attrib a { color: rgb(var(--c-ink-2)); }
+.co-locmap .maplibregl-ctrl-attrib.maplibregl-compact { background: rgb(var(--c-surface) / .9); color: rgb(var(--c-ink-3)); }
+:root[data-theme='dark'] .co-locmap .maplibregl-ctrl-attrib-button { filter: invert(1); }
+/* Heat map extras on MapLibre: province labels, value callouts, location dots. */
+.co-locmap .co-mini-select.co-picker { display: inline-flex; align-items: center; gap: 4px; padding-right: 8px; }
+
+/* Snackbar timer: runs down, pauses while the pointer or focus is on the snackbar. */
+@keyframes co-snack-timer { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+.co-snack-timer { animation-name: co-snack-timer; animation-timing-function: linear; animation-fill-mode: forwards; opacity: .7; }
+.co-snack:hover .co-snack-timer, .co-snack:focus-within .co-snack-timer { animation-play-state: paused; }
+@media (prefers-reduced-motion: reduce) { .co-snack-timer { animation-timing-function: steps(1, end); } }
+
+/* Street view position on the map: a dot with a cone showing which way the photo looks. */
+.co-sv { position: relative; display: block; width: 44px; height: 44px; pointer-events: none; }
+.co-sv-cone { position: absolute; left: 50%; bottom: 50%; width: 36px; height: 30px; transform: translateX(-50%); background: radial-gradient(ellipse at 50% 100%, rgba(125,183,255,.65), rgba(125,183,255,0) 70%); clip-path: polygon(50% 100%, 0 0, 100% 0); }
+.co-sv-dot { position: absolute; left: 50%; top: 50%; width: 14px; height: 14px; transform: translate(-50%, -50%); border-radius: 9999px; background: #7DB7FF; border: 3px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+
+/* Compliance colours on pins (map toggle). Off: the plain white pins. */
+.co-status-on .co-pin[data-band] .co-pin-logo { transition: background .2s, transform .15s; }
+.co-status-on .co-pin[data-band='good'] .co-pin-logo { background: rgb(var(--c-success)); }
+.co-status-on .co-pin[data-band='risk'] .co-pin-logo { background: rgb(var(--c-warning)); }
+.co-status-on .co-pin[data-band='bad'] .co-pin-logo { background: rgb(var(--c-error)); }
+.co-status-on .co-pin[data-band='none'] .co-pin-logo { background: #9a9aa4; }
+.co-status-on .co-pin[data-band]:not([data-band='none']) .co-pin-logo svg { stroke: #fff; }
+.co-status-on .co-pin[data-band='good'] .co-pin-chip { color: rgb(var(--c-success)); border-color: rgb(var(--c-success) / .6); }
+.co-status-on .co-pin[data-band='risk'] .co-pin-chip { color: rgb(var(--c-warning)); border-color: rgb(var(--c-warning) / .6); }
+.co-status-on .co-pin[data-band='bad'] .co-pin-chip { color: rgb(var(--c-error)); border-color: rgb(var(--c-error) / .6); }
+.co-status-btn .co-status-dots { display: inline-flex; gap: 2px; filter: grayscale(1); opacity: .55; transition: filter .15s, opacity .15s; }
+.co-status-btn .co-status-dots i { display: block; width: 5px; height: 12px; border-radius: 3px; }
+.co-status-btn.is-on .co-status-dots { filter: none; opacity: 1; }
+.co-status-btn.is-on { box-shadow: 0 0 0 2px rgb(var(--c-ink-strong) / .5); }
+
+/* Map pages fill the space under the breadcrumb exactly: no page scrollbar; panels scroll inside. */
+.co-page:has(> .co-locmap) { min-height: 0; }
+@media (min-width: 768px) { #main:has(> .co-page > .co-locmap) { overflow: hidden; } }
+/* Side panel lists: a visible, thin scrollbar of their own; scrolling stays inside the panel. */
+.co-locmap aside .overflow-y-auto { overscroll-behavior: contain; scrollbar-gutter: stable; }
+
+/* You, while navigating: a dark disc with the travel-mode glyph and a green heading arrow. */
+.co-veh { position: relative; display: block; width: 44px; height: 44px; }
+.co-veh-body { position: absolute; inset: 4px; display: flex; align-items: center; justify-content: center; border-radius: 9999px; background: #111114; color: #fff; border: 3px solid #FFFFFF; box-shadow: 0 4px 14px rgba(0,0,0,.45); }
+.co-veh-arrow { position: absolute; inset: -9px; transition: transform .6s ease, opacity .3s; }
+.co-veh-arrow::before { content: ''; position: absolute; left: 50%; top: 0; transform: translateX(-50%); border-left: 7px solid transparent; border-right: 7px solid transparent; border-bottom: 11px solid #FFFFFF; filter: drop-shadow(0 1px 2px rgba(0,0,0,.4)); }
+
+/* Compliance toggle: the score chip shows only with compliance colours on. */
+.co-pin[data-band] .co-pin-chip { display: none; }
+.co-status-on .co-pin[data-band] .co-pin-chip { display: inline-flex; }
+/* Trip timeline: the next turn pulses softly. */
+@keyframes co-trip-pulse { 0% { box-shadow: 0 0 0 0 rgb(var(--c-ink-strong) / .4); } 100% { box-shadow: 0 0 0 9px rgb(var(--c-ink-strong) / 0); } }
+.co-trip-now { animation: co-trip-pulse 1.6s ease-out infinite; }
+@media (prefers-reduced-motion: reduce) { .co-trip-now { animation: none; } }
+
+/* Pins: a little smaller (30 px marker, 15 px glyph, tighter score chip). */
+.co-pin { gap: 3px; transform: translateY(-15px); }
+.co-pin-logo { height: 30px; width: 30px; box-shadow: 0 2px 6px rgba(0,0,0,.4); }
+.co-pin-logo svg { width: 15px; height: 15px; }
+.co-pin-chip { gap: 2px; padding: 1px 5px; font-size: 9.5px; border-radius: 5px; }
+.co-pin-chip svg { width: 9px; height: 9px; }
+.co-pin.is-selected .co-pin-logo { box-shadow: 0 0 0 2.5px #FFFFFF, 0 2px 8px rgba(0,0,0,.45); }
+
+/* Map zoom pair in the app's own style (same as the other map buttons). */
+.co-mapctl .co-zoom button { display: flex; width: 34px; height: 34px; align-items: center; justify-content: center; color: rgb(var(--c-ink-body)); cursor: pointer; transition: background .15s, color .15s; }
+.co-mapctl .co-zoom button:hover { background: rgb(var(--c-muted)); color: rgb(var(--c-ink-strong)); }
+.co-mapctl .co-zoom-sep { display: block; height: 1px; margin: 0 7px; background: rgb(var(--c-line)); }
+.co-mapctl .co-icon-btn[aria-pressed='true'] { color: rgb(var(--c-ink-strong)); box-shadow: 0 0 0 2px #FFFFFF, 0 4px 14px rgba(0,0,0,.25); }
+
+/* Truck (driving) and destination pin while navigating. */
+.co-truck { display: block; width: 38px; height: 69px; pointer-events: none; }
+.co-truck svg { display: block; filter: drop-shadow(0 1px 1px rgba(0,0,0,.25)); }
+.co-dest { display: flex; flex-direction: column; align-items: center; pointer-events: none; }
+.co-dest-label { margin-top: -2px; max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; color: #e8eeea; text-shadow: 0 1px 2px rgba(0,0,0,.7); }
+
+/* Side panel slide (arrow on its edge). The map keeps its pins inside; the panel sits above it. */
+.co-split { transition: grid-template-columns .28s cubic-bezier(.2,.7,.2,1); }
+@media (prefers-reduced-motion: reduce) { .co-split { transition: none; } }
+@media (min-width: 768px) { .co-split.is-closed .co-split-panel { border-right-width: 0; } }
+.co-panel-toggle { height: 44px; width: 22px; align-items: center; justify-content: center; border-radius: 0 12px 12px 0; border: 1px solid rgb(var(--c-line)); border-left: 0;
+  background: rgb(var(--c-surface)); color: rgb(var(--c-ink-body)); box-shadow: 0 4px 14px rgba(0,0,0,.18); cursor: pointer; transition: background .15s, color .15s; }
+.co-panel-toggle:hover { background: rgb(var(--c-muted)); color: rgb(var(--c-ink-strong)); }
+.co-panel-toggle:focus-visible { outline: 2px solid rgb(var(--c-ink-strong)); outline-offset: 2px; }
+
+/* You while navigating: the flat navigation arrow. */
+.co-navarrow { display: block; width: 64px; height: 64px; pointer-events: none; filter: drop-shadow(0 2px 3px rgba(0,0,0,.35)); }
+/* Range slider (voice volume) in the app's style. */
+.co-range { appearance: none; -webkit-appearance: none; height: 4px; border-radius: 9999px; background: rgb(var(--c-line)); accent-color: rgb(var(--c-ink-strong)); cursor: pointer; }
+.co-range::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; border-radius: 9999px; background: rgb(var(--c-ink-strong)); border: 2px solid rgb(var(--c-surface)); box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+.co-range::-moz-range-thumb { width: 14px; height: 14px; border-radius: 9999px; background: rgb(var(--c-ink-strong)); border: 2px solid rgb(var(--c-surface)); }
+.co-range:disabled { opacity: .45; cursor: not-allowed; }
+.co-range:focus-visible { outline: 2px solid rgb(var(--c-ink-strong)); outline-offset: 3px; }
+
+/* Microsoft 365-style panel sliding in from the right. */
+@keyframes co-flyout-in { from { transform: translateX(40px); opacity: .4; } to { transform: none; opacity: 1; } }
+.co-flyout { animation: co-flyout-in .22s cubic-bezier(.2,.7,.2,1); }
+@media (prefers-reduced-motion: reduce) { .co-flyout { animation: none; } }
+
+/* ------------------------------------------------------------------ glass
+   The backdrop sits behind everything; the app frame, cards and panels are frosted glass on it. */
+html { background: var(--backdrop) fixed; min-height: 100%; }
+body, .bg-page { background-color: transparent !important; }
+/* The app frame (sidebar + content): a large pane of light glass. */
+.bg-frame { background-color: rgb(var(--glass) / var(--frame-a, .32)) !important; backdrop-filter: blur(calc(var(--glass-blur, 18px) + 8px)) saturate(1.15); -webkit-backdrop-filter: blur(calc(var(--glass-blur, 18px) + 8px)) saturate(1.15); border-color: var(--glass-edge) !important; }
+/* Cards and white panels: frosted, with a bright edge and a soft shadow. */
+.card, .bg-surface { background-color: rgb(var(--glass) / var(--glass-a)) !important; border: 1px solid var(--glass-edge); box-shadow: inset 0 1px 0 var(--glass-hi), 0 10px 30px -18px rgba(0, 0, 0, .3); }
+/* Stat cards and inner panels: a light grey panel with the same edge. */
+.bg-bg { border: 1px solid var(--glass-edge); }
+:root:not([data-theme='dark']) .bg-bg { background-color: rgb(244 244 244 / .9) !important; }
+
+/* Hover: cards and stat cards lift a little and their edge turns navy. */
+.card, .bg-bg, .co-lift { transition: transform .22s ease, box-shadow .35s ease, border-color .22s ease, background-color .35s ease, border-radius .35s ease, backdrop-filter .35s ease; }
+.card:hover { border-color: rgb(var(--c-primary) / .32); box-shadow: inset 0 1px 0 var(--glass-hi), 0 18px 38px -18px rgba(0, 0, 0, .38); }
+.co-lift:hover, button.bg-bg:hover, a.bg-bg:hover { transform: translateY(-3px); border-color: rgb(var(--c-primary) / .35); box-shadow: 0 16px 32px -16px rgba(0, 0, 0, .35); }
+/* Charts: the plot brightens and the shape under the pointer stands out. */
+.recharts-wrapper { transition: filter .2s ease; }
+.card:hover .recharts-wrapper { filter: saturate(1.15) brightness(1.03); }
+.recharts-pie-sector path, .recharts-sector { transition: opacity .2s ease, transform .2s ease; transform-origin: center; }
+.recharts-pie:hover .recharts-sector { opacity: .55; }
+.recharts-pie .recharts-sector:hover { opacity: 1; transform: scale(1.03); }
+.recharts-area-area { transition: opacity .2s ease; }
+.recharts-wrapper:hover .recharts-area-area { opacity: .85; }
+.card { backdrop-filter: blur(var(--glass-blur, 18px)); -webkit-backdrop-filter: blur(var(--glass-blur, 18px)); border-radius: 24px; }
+.bg-bg { background-color: rgb(var(--glass) / .42) !important; }
+.bg-muted { background-color: rgb(var(--glass) / .55) !important; }
+/* Behind every drawer, dialog and overlay menu: the page dims and blurs, so the panel in front is
+   the only thing to read. Panels beside a drawer (the receipt next to a claim) are solid glass. */
+.co-scrim { background-color: rgb(20 28 44 / .34); backdrop-filter: blur(10px) saturate(1.1); -webkit-backdrop-filter: blur(10px) saturate(1.1); animation: co-scrim-in .2s ease both; }
+:root[data-theme='dark'] .co-scrim { background-color: rgb(0 0 0 / .5); }
+@keyframes co-scrim-in { from { background-color: transparent; backdrop-filter: blur(0); -webkit-backdrop-filter: blur(0); } }
+.co-panel { background-color: rgb(var(--glass)) !important; backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px); }
+/* Things that float over content stay readable: dialogs, drawers, menus, popovers, the top bar's menus. */
+[role='dialog'] .bg-white, [role='dialog'].bg-white, [role='dialog'] > .bg-surface, [data-co-popover], [role='menu'], [role='listbox'], .shadow-pop.bg-surface {
+  background-color: rgb(var(--glass) / .99) !important; backdrop-filter: blur(22px); -webkit-backdrop-filter: blur(22px);
+}
+:root[data-theme='dark'] [role='dialog'] .bg-white { background-color: rgb(var(--glass)) !important; }
+/* Table headers and stat cards: lighter glass inside cards. */
+thead { background-color: rgb(var(--glass) / .35); }
+
+/* Buttons: pills, navy for the main action, white glass for the rest. */
+.btn { border-radius: 9999px !important; transition: transform .16s ease, box-shadow .2s ease, background-color .2s ease, border-color .2s ease, color .2s ease !important; }
+.btn:not(:disabled):hover { transform: translateY(-1px); }
+.btn:not(:disabled):active { transform: translateY(0) scale(.98); }
+.btn-primary { box-shadow: 0 8px 20px -10px rgb(var(--c-primary) / .8); }
+.btn-primary:not(:disabled):hover { background-color: rgb(var(--c-primary-deep)) !important; box-shadow: 0 12px 26px -10px rgb(var(--c-primary) / .9); }
+.btn-ghost:not(:disabled):hover { background-color: rgb(var(--c-primary) / .08) !important; color: rgb(var(--c-primary)); }
+.co-icon-btn { transition: transform .16s ease, background-color .2s ease, border-color .2s ease; }
+.co-icon-btn:hover { transform: translateY(-1px); border-color: rgb(var(--c-primary) / .35); background-color: rgb(var(--glass) / .95); }
+.btn-secondary { background-color: rgb(var(--glass) / .7) !important; border: 1px solid var(--glass-edge); color: rgb(var(--c-ink-strong)); }
+.btn-secondary:not(:disabled):hover { background-color: rgb(var(--glass) / .95) !important; border-color: rgb(var(--c-primary) / .35); color: rgb(var(--c-primary)); box-shadow: 0 8px 18px -12px rgba(0, 0, 0, .45); }
+/* Inputs: white glass with a bright edge; navy focus. */
+.input { background-color: rgb(var(--glass) / .72) !important; border-color: var(--glass-edge) !important; border-radius: 14px; }
+.input:focus { border-color: rgb(var(--c-primary)) !important; box-shadow: 0 0 0 3px rgb(var(--c-primary) / .15); }
+/* Round icon buttons (bell, theme, back) as frosted circles. */
+.co-icon-btn { background-color: rgb(var(--glass) / .7); border: 1px solid var(--glass-edge); border-radius: 9999px; }
+/* Headings: lighter and airier, like the apps. */
+h1 { font-weight: 400 !important; letter-spacing: -0.02em; }
+.font-display.text-\[26px\], .figure { font-weight: 500; }
+/* Selected / active items and links in navy. */
+.link { color: rgb(var(--c-primary)); text-decoration-color: rgb(var(--c-primary) / .35); }
+.link:hover { text-decoration-color: rgb(var(--c-primary)); }
+::selection { background: rgb(var(--c-primary) / .25); }
+
+
+/* ------------------------------------------------------------------ notices */
+/* Alerts (notices, load errors, snackbars): frosted glass tinted with the tone (--n), a coloured
+   stripe on the left and the icon on a gradient tile. */
+.co-alert {
+  background: linear-gradient(120deg, rgb(var(--n) / .11), rgb(var(--glass) / .92) 46%);
+  border-color: rgb(var(--n) / .2);
+  backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2);
+  box-shadow: inset 0 1px 0 var(--glass-hi), 0 10px 28px -18px rgb(var(--n) / .6), 0 2px 6px -3px rgba(0, 0, 0, .12);
+  animation: co-alert-in .3s cubic-bezier(.2, .8, .2, 1) both;
+}
+.co-snack.co-alert { box-shadow: inset 0 1px 0 var(--glass-hi), 0 18px 40px -16px rgb(var(--n) / .45), 0 8px 18px -10px rgba(0, 0, 0, .3); }
+.co-alert-bar { background: linear-gradient(180deg, rgb(var(--n)), rgb(var(--n) / .55)); }
+.co-alert-icon { color: #fff; background: linear-gradient(145deg, rgb(var(--n)), rgb(var(--n) / .72)); box-shadow: 0 6px 14px -6px rgb(var(--n) / .7), inset 0 1px 0 rgba(255, 255, 255, .35); }
+:root[data-theme='dark'] .co-alert { background: linear-gradient(120deg, rgb(var(--n) / .18), rgb(var(--glass) / .9) 50%); box-shadow: inset 0 1px 0 var(--glass-hi), 0 12px 30px -18px rgb(var(--n) / .8); }
+@keyframes co-alert-in { from { opacity: 0; transform: translateY(-4px) scale(.985); } to { opacity: 1; transform: none; } }
+.co-reduce-motion .co-alert { animation: none; }
+
+/* ------------------------------------------------------------------ styles (Settings → Appearance)
+   Glass is the default above. The others "morph" the same surfaces: switching animates
+   background, edges, corners and shadows. */
+/* Flat: clean solid surfaces, no blur or shadow. */
+:root[data-style='flat'] .card, :root[data-style='flat'] .bg-surface { background-color: rgb(var(--glass)) !important; backdrop-filter: none !important; box-shadow: none !important; border-radius: 16px; }
+:root[data-style='flat'] .bg-frame { background-color: rgb(var(--glass) / .9) !important; backdrop-filter: none !important; }
+:root[data-style='flat'] .btn, :root[data-style='flat'] .btn-primary { box-shadow: none !important; }
+:root[data-style='flat'] .card:hover { box-shadow: none !important; }
+/* Neumorphic: surfaces moulded from the page itself — soft light and dark shadows, no edges. */
+:root[data-style='neumorphic'] { --neu: 228 233 241; --neu-lo: rgba(163, 177, 198, .6); --neu-hi: rgba(255, 255, 255, .9); background: rgb(var(--neu)); }
+:root[data-theme='dark'][data-style='neumorphic'] { --neu: 30 39 56; --neu-lo: rgba(8, 12, 20, .7); --neu-hi: rgba(60, 76, 104, .45); }
+:root[data-style='neumorphic'] .bg-frame { background-color: rgb(var(--neu)) !important; backdrop-filter: none !important; border-color: transparent !important; }
+:root[data-style='neumorphic'] .card, :root[data-style='neumorphic'] .bg-surface { background-color: rgb(var(--neu)) !important; border-color: transparent !important; backdrop-filter: none !important; box-shadow: 8px 8px 18px var(--neu-lo), -8px -8px 18px var(--neu-hi) !important; }
+:root[data-style='neumorphic'] .card:hover { box-shadow: 10px 10px 22px var(--neu-lo), -10px -10px 22px var(--neu-hi) !important; }
+:root[data-style='neumorphic'] .input, :root[data-style='neumorphic'] .bg-bg, :root[data-style='neumorphic'] .bg-muted { background-color: rgb(var(--neu)) !important; border-color: transparent !important; box-shadow: inset 4px 4px 9px var(--neu-lo), inset -4px -4px 9px var(--neu-hi) !important; }
+:root[data-style='neumorphic'] .btn-secondary, :root[data-style='neumorphic'] .co-icon-btn { background-color: rgb(var(--neu)) !important; border-color: transparent !important; box-shadow: 4px 4px 10px var(--neu-lo), -4px -4px 10px var(--neu-hi) !important; }
+:root[data-style='neumorphic'] .btn-secondary:active, :root[data-style='neumorphic'] .co-icon-btn:active { box-shadow: inset 3px 3px 7px var(--neu-lo), inset -3px -3px 7px var(--neu-hi) !important; }
+/* Material: solid layers with elevation; cards rise further on hover. */
+:root[data-style='material'] .card, :root[data-style='material'] .bg-surface { background-color: rgb(var(--glass)) !important; backdrop-filter: none !important; border-color: transparent !important; border-radius: 16px; box-shadow: 0 1px 3px rgba(20, 30, 50, .12), 0 4px 12px rgba(20, 30, 50, .08) !important; }
+:root[data-style='material'] .card:hover { transform: translateY(-2px); box-shadow: 0 6px 14px rgba(20, 30, 50, .14), 0 14px 30px rgba(20, 30, 50, .12) !important; }
+:root[data-style='material'] .bg-frame { background-color: rgb(var(--glass) / .85) !important; backdrop-filter: none !important; }
+:root[data-style='material'] .btn { border-radius: 10px !important; }
+:root[data-style='material'] .btn-primary { box-shadow: 0 2px 4px rgba(20, 30, 50, .2), 0 4px 10px rgb(var(--c-primary) / .35) !important; }
+/* Skeuomorphic: paper-like cards with a bevel, pressed buttons with a gradient. */
+:root[data-style='skeuomorphic'] .card, :root[data-style='skeuomorphic'] .bg-surface { background-image: linear-gradient(180deg, rgba(255,255,255,.75), rgba(240,236,228,.55)) !important; background-color: rgb(var(--glass)) !important; backdrop-filter: none !important; border: 1px solid rgba(120, 104, 80, .22) !important; box-shadow: inset 0 1px 0 #fff, inset 0 -2px 0 rgba(120, 104, 80, .08), 0 2px 0 rgba(120, 104, 80, .12), 0 10px 24px -12px rgba(60, 50, 30, .35) !important; }
+:root[data-theme='dark'][data-style='skeuomorphic'] .card, :root[data-theme='dark'][data-style='skeuomorphic'] .bg-surface { background-image: linear-gradient(180deg, rgba(255,255,255,.06), rgba(0,0,0,.18)) !important; border-color: rgba(0,0,0,.45) !important; box-shadow: inset 0 1px 0 rgba(255,255,255,.08), 0 2px 0 rgba(0,0,0,.4), 0 12px 26px -12px rgba(0,0,0,.7) !important; }
+:root[data-style='skeuomorphic'] .btn-primary { background-image: linear-gradient(180deg, rgba(255,255,255,.22), rgba(0,0,0,.12)); box-shadow: inset 0 1px 0 rgba(255,255,255,.35), 0 2px 0 rgb(var(--c-primary-deep)), 0 8px 16px -8px rgba(0,0,0,.45) !important; }
+:root[data-style='skeuomorphic'] .btn-primary:not(:disabled):active { transform: translateY(2px); box-shadow: inset 0 2px 4px rgba(0,0,0,.3) !important; }
+:root[data-style='skeuomorphic'] .bg-frame { backdrop-filter: none !important; }
+
+/* Activity bar (ActivityIndicator): a navy streak running along the top while data loads. */
+.co-activity-bar { background: rgb(var(--c-primary) / .12); }
+.co-activity-bar > span { position: absolute; inset: 0 auto 0 0; width: 38%; border-radius: 999px; background: linear-gradient(90deg, rgb(var(--c-primary) / 0), rgb(var(--c-primary)), rgb(var(--c-primary) / .6)); box-shadow: 0 0 10px rgb(var(--c-primary) / .5); animation: co-activity 1.1s cubic-bezier(.4, 0, .2, 1) infinite; }
+@keyframes co-activity { from { transform: translateX(-100%); } to { transform: translateX(270%); } }
+.co-reduce-motion .co-activity-bar > span { animation-duration: 2.4s; }
+.co-page-loader { animation: co-alert-in .25s ease both; animation-delay: .12s; }
+
+/* Scrollbars, everywhere: a slim navy pill floating on a clear track (no arrows); it darkens under
+   the pointer and while dragged. Chromium browsers and the desktop app draw this; Firefox gets
+   thin navy bars. (scrollbar-width / scrollbar-color would switch this styling off in Chromium,
+   so they're only used where ::-webkit-scrollbar isn't supported.) */
+*::-webkit-scrollbar { width: 12px; height: 12px; }
+*::-webkit-scrollbar-track, *::-webkit-scrollbar-corner { background: transparent; }
+*::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+*::-webkit-scrollbar-thumb {
+  min-height: 44px;
+  border: 3.5px solid transparent;
+  border-radius: 999px;
+  background-clip: padding-box;
+  background-color: rgb(var(--c-primary) / .26);
+  transition: background-color .2s;
+}
+*::-webkit-scrollbar-thumb:hover { background-color: rgb(var(--c-primary) / .55); border-width: 2.5px; }
+*::-webkit-scrollbar-thumb:active { background-color: rgb(var(--c-primary) / .78); }
+:root[data-theme='dark'] *::-webkit-scrollbar-thumb { background-color: rgb(var(--c-ink-3) / .4); }
+:root[data-theme='dark'] *::-webkit-scrollbar-thumb:hover { background-color: rgb(var(--c-ink-3) / .7); }
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: rgb(var(--c-primary) / .38) transparent; }
+}
+
+/* ------------------------------------------------------------------ inside the phone app
+   Pages opened from the Vantora phone app (?app=1): the app's font, sizes and rounder cards, so a
+   module without a native screen looks like the rest of the app. */
+[data-embed='app'] body { font-family: Roboto, 'Segoe UI', system-ui, sans-serif; font-size: 14px; }
+[data-embed='app'] h1 { font-size: 22px !important; font-weight: 500 !important; letter-spacing: -.01em; }
+[data-embed='app'] h2 { font-size: 16px !important; }
+[data-embed='app'] .card { border-radius: 22px; }
+[data-embed='app'] table { font-size: 13px; }
+[data-embed='app'] .co-page { overflow-x: hidden; }
+[data-embed='app'] .co-page table { display: block; overflow-x: auto; }
+
+/* ------------------------------------------------------------------ Vantora loading mark
+   The V's outline is drawn, then it fills with the gradient; the accent slides in; the tile breathes. */
+.vt-draw { stroke-dasharray: 150; stroke-dashoffset: 150; fill-opacity: 0; animation: vt-draw 1.9s cubic-bezier(.6,.05,.3,1) infinite; }
+.vt-accent { transform-box: fill-box; transform-origin: center; opacity: 0; animation: vt-accent 1.9s ease-in-out infinite; }
+.vt-pulse { background: rgb(var(--c-primary)); opacity: .25; animation: vt-pulse 1.9s ease-out infinite; }
+@keyframes vt-draw { 0% { stroke-dashoffset: 150; fill-opacity: 0; } 45% { stroke-dashoffset: 0; fill-opacity: 0; } 65%, 85% { stroke-dashoffset: 0; fill-opacity: 1; } 100% { stroke-dashoffset: 0; fill-opacity: 0; } }
+@keyframes vt-accent { 0%, 45% { opacity: 0; transform: translate(4px, -6px); } 65%, 85% { opacity: .9; transform: none; } 100% { opacity: 0; transform: none; } }
+@keyframes vt-pulse { 0% { transform: scale(1); opacity: .28; } 70%, 100% { transform: scale(1.35); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .vt-draw, .vt-accent, .vt-pulse { animation-duration: 4s; } }
+
+/* ------------------------------------------------------------------ error / success states
+   Any form, card or field can show a state: data-state="error" turns its fields' borders red
+   (with a soft red glow), data-state="success" turns them green. Fields marked aria-invalid are red too. */
+[data-state='error'] :is(input, select, textarea, .input), .input[aria-invalid='true'], input[aria-invalid='true'] {
+  border-color: rgb(var(--c-error)) !important; box-shadow: 0 0 0 3px rgb(var(--c-error) / .16) !important;
+}
+[data-state='success'] :is(input, select, textarea, .input) {
+  border-color: rgb(var(--c-success)) !important; box-shadow: 0 0 0 3px rgb(var(--c-success) / .16) !important;
+}
+:is(.card, form, .co-state-box)[data-state='error'] { border-color: rgb(var(--c-error) / .6) !important; }
+:is(.card, form, .co-state-box)[data-state='success'] { border-color: rgb(var(--c-success) / .6) !important; }
+[data-state='error'] { animation: co-shake .35s cubic-bezier(.36,.07,.19,.97) both; }
+@keyframes co-shake { 10%, 90% { transform: translateX(-1px); } 20%, 80% { transform: translateX(2px); } 30%, 50%, 70% { transform: translateX(-4px); } 40%, 60% { transform: translateX(4px); } }
+@media (prefers-reduced-motion: reduce) { [data-state='error'] { animation: none; } }

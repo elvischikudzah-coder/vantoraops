@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Splash: the Vantora mark (black tile, white V). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="96dp" android:height="96dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#FF111111" android:pathData="M12,0h24a12,12 0,0 1,12 12v24a12,12 0,0 1,-12 12h-24a12,12 0,0 1,-12 -12v-24a12,12 0,0 1,12 -12z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M8.5,11.5H16.3L24,30.6 31.7,11.5H39.5L27,38.5H21Z" />
+    <path android:fillColor="#FF111111" android:pathData="M34.7,11.5H36.5L25.6,35.2 24.7,33.2Z" />
+</vector>
